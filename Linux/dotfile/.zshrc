@@ -125,6 +125,7 @@ alias gpb='\git push origin'
 alias gplb='\git pull origin'
 alias gpbt='\git push origin --tags'
 alias kipe_puchinge='\git push origin main --force'
+alias kipe_puchinge_tag='\git push origin --tags --force'
 
 # delete: remote branch / local branch / local tag
 alias grmb='\git push origin --delete'
