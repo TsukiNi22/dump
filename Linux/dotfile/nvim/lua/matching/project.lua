@@ -1,5 +1,6 @@
 -- Where the headers of a C / C++ file are: the compile database (CMake, bear...), the usual folders (include, src...)
 -- of the folders above the file, and as last resort a search of the file itself in the project, with or without CMake
+-- (for the clang checks, the index and the configuration of clangd)
 local M = {}
 
 local markers = { '.git', 'compile_commands.json', 'CMakeLists.txt', 'Makefile', 'meson.build', 'Cargo.toml' }
@@ -242,6 +243,97 @@ function M.dirs(file, includes)
     return dirs
 end
 
+--------------------------------------------------------------------------------
+-- Configuration of clangd (its user config.yaml, given through XDG_CONFIG_HOME)
+--------------------------------------------------------------------------------
+-- Always: no "Included header X is not used directly" (the dispatch headers of libutils, Attribute.hpp -> c++20.hpp,
+-- were all reported), the C++ files in C++20, the template files (.tpp...) read as C++
+-- Without a compile database: the include / src folders of the project (clangd only knew the folder of the file and
+-- fell back on its own standard, C++17: no std::source_location...), then the folders the #include lines need once
+-- the headers of the project are listed
+local cpp_files = [[.*\.(cpp|cc|cxx|c\+\+|C|hpp|hh|hxx|h\+\+|H|tpp|ipp|inl|txx|ixx|cppm)]]
+local template_files = [[.*\.(tpp|ipp|inl|txx)]]
+local clangd_states = {} -- root -> { home, fallback, dirs, seen }
+
+local function yaml_list(items)
+    local quoted = {}
+    for _, item in ipairs(items) do table.insert(quoted, "'" .. item:gsub("'", "''") .. "'") end
+    return '[' .. table.concat(quoted, ', ') .. ']'
+end
+
+local function write_clangd_config(state)
+    local lines = {}
+    local user = vim.fs.joinpath(vim.env.XDG_CONFIG_HOME or (vim.uv.os_homedir() .. '/.config'), 'clangd', 'config.yaml')
+    local file = io.open(user, 'r') -- The config of the user stays first (its own fragments keep working)
+    if file then
+        vim.list_extend(lines, vim.split(file:read('*a'), '\n', { trimempty = true }))
+        file:close()
+        table.insert(lines, '---')
+    end
+    vim.list_extend(lines, { 'Diagnostics:', '  UnusedIncludes: None', '---', 'If:', "  PathMatch: '" .. template_files .. "'",
+        'CompileFlags:', '  Add: [-xc++]' })
+    if state.fallback then -- With a compile database its -std is kept (a C++23 project stays in C++23)
+        vim.list_extend(lines, { '---', 'If:', "  PathMatch: '" .. cpp_files .. "'", 'CompileFlags:', '  Add: [-std=c++20]' })
+        local flags = {}
+        for _, dir in ipairs(state.dirs) do table.insert(flags, '-I' .. dir) end
+        if #flags > 0 then vim.list_extend(lines, { '---', 'CompileFlags:', '  Add: ' .. yaml_list(flags) }) end
+    end
+    vim.fn.mkdir(state.home .. '/clangd', 'p')
+    vim.fn.writefile(lines, state.home .. '/clangd/config.yaml')
+end
+
+local function add_clangd_dirs(state, dirs)
+    local added = false
+    for _, dir in ipairs(dirs) do
+        if not state.seen[dir] then
+            state.seen[dir] = true
+            table.insert(state.dirs, dir)
+            added = true
+        end
+    end
+    return added
+end
+
+-- Folder to give to clangd as XDG_CONFIG_HOME for the project at root (fallback: no compile database)
+function M.clangd_home(root, fallback)
+    local state = clangd_states[root]
+    if not state then
+        state = { home = vim.fn.stdpath('cache') .. '/clangd-' .. vim.fn.sha256(root):sub(1, 12), dirs = {}, seen = {} }
+        clangd_states[root] = state
+    end
+    state.fallback = fallback
+    if fallback then add_clangd_dirs(state, M.dirs(root .. '/x')) end
+    write_clangd_config(state)
+    return state.home
+end
+
+-- The headers of the project are listed: the folders the #include lines of the opened files need are given to clangd
+-- (it reads its config again before its next parse of a file)
+local function update_clangd_dirs()
+    local changed = {}
+    for _, buf in ipairs(vim.api.nvim_list_bufs()) do
+        local name = vim.api.nvim_buf_get_name(buf)
+        local filetype = vim.bo[buf].filetype
+        if vim.api.nvim_buf_is_loaded(buf) and name ~= '' and (filetype == 'c' or filetype == 'cpp') then
+            for root, state in pairs(clangd_states) do
+                if state.fallback and name:sub(1, #root + 1) == root .. '/' then
+                    local includes = {}
+                    for _, line in ipairs(vim.api.nvim_buf_get_lines(buf, 0, 400, false)) do
+                        local include = line:match('^%s*#%s*include%s*["<]([^">]+)[">]')
+                        if include then table.insert(includes, include) end
+                    end
+                    if add_clangd_dirs(state, M.dirs(name, includes)) then changed[state] = true end
+                end
+            end
+        end
+    end
+    for state in pairs(changed) do write_clangd_config(state) end
+end
+M.on_index(update_clangd_dirs)
+
+--------------------------------------------------------------------------------
+-- Options of the compiler
+--------------------------------------------------------------------------------
 -- Compiler options of the file: the ones of the compile database, else the folders found
 local options_cache = {} -- key -> { time, options }
 

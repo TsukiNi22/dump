@@ -237,7 +237,8 @@ return {
                     vim.keymap.set('n', 'gD', vim.lsp.buf.declaration, opts)
                 end,
             })
-            -- clangd: the compile database found (CMake, bear...) else the include / src folders above the file as flags
+            -- clangd: the compile database found (CMake, bear...) else the include / src folders above the file and C++20
+            -- as flags, never the "header not used directly" warnings (its config.yaml: matching/project.lua)
             vim.lsp.config('clangd', {
                 cmd = function(dispatchers, config)
                     local root = config.root_dir or vim.fn.getcwd()
@@ -247,18 +248,9 @@ return {
                         '--pch-storage=memory', '--clang-tidy=false', '--limit-results=100', '--malloc-trim',
                         '-j=' .. math.max(2, math.floor((vim.uv.available_parallelism() or 4) / 2)),
                     }
-                    local env
                     local db = project.compile_db(root .. '/x')
-                    if db then
-                        table.insert(command, '--compile-commands-dir=' .. vim.fs.dirname(db))
-                    else
-                        local add = {}
-                        for _, dir in ipairs(project.dirs(root .. '/x')) do table.insert(add, '"-I' .. dir .. '"') end
-                        local home = vim.fn.stdpath('cache') .. '/clangd-' .. vim.fn.sha256(root):sub(1, 12)
-                        vim.fn.mkdir(home .. '/clangd', 'p')
-                        vim.fn.writefile({ 'CompileFlags:', '  Add: [' .. table.concat(add, ', ') .. ']' }, home .. '/clangd/config.yaml')
-                        env = { XDG_CONFIG_HOME = home }
-                    end
+                    if db then table.insert(command, '--compile-commands-dir=' .. vim.fs.dirname(db)) end
+                    local env = { XDG_CONFIG_HOME = project.clangd_home(root, db == nil) }
                     return vim.lsp.rpc.start(command, dispatchers, { env = env })
                 end,
             })
