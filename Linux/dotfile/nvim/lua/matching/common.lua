@@ -230,6 +230,34 @@ add('rust', 'body', 'match', 'match ${1:value} {\n\t${2:pattern} => $0,\n\t_ => 
 add('rust', 'body', 'println!', 'println!("${1:{}}", ${2});', 'Prints a line.' .. alternatives('`eprintln!` for the errors', '`format!` to build a String', '`dbg!` to debug a value'))
 add('rust', 'body', 'vec!', 'vec![${1}]', 'Vector.' .. alternatives('`[T; N]` array when the size is fixed', '`Vec::with_capacity(n)`'))
 add('rust', 'body', 'Result', 'let ${1:value} = ${2:call}()?;', 'Propagates the error to the caller.' .. alternatives('`.unwrap()` / `.expect("msg")` when it cannot fail', '`match` to handle it here'))
+add('rust', 'top', 'impl Trait for', 'impl ${1:Trait} for ${2:Type} {\n\t$0\n}', 'Implements a trait for a type.')
+add('rust', 'top', 'impl Display', 'impl std::fmt::Display for ${1:Type} {\n\tfn fmt(&self, f: &mut std::fmt::Formatter<\'_>) -> std::fmt::Result {\n\t\twrite!(f, "${2:{}}", ${3:self.0})\n\t}\n}',
+    'How the type is printed with `{}`.' .. alternatives('`#[derive(Debug)]` for `{:?}`'))
+add('rust', 'top', 'impl From', 'impl From<${1:Source}> for ${2:Type} {\n\tfn from(${3:value}: ${1:Source}) -> Self {\n\t\t$0\n\t}\n}',
+    'Conversion (gives `.into()` and lets `?` convert the errors).' .. alternatives('`TryFrom` when it can fail'))
+add('rust', 'top', 'impl new', 'impl ${1:Type} {\n\tpub fn new(${2}) -> Self {\n\t\tSelf { $0 }\n\t}\n}', 'Constructor.' .. alternatives('`#[derive(Default)]` + `..Default::default()`'))
+add('rust', 'top', 'error enum', '#[derive(Debug)]\npub enum ${1:Error} {\n\t${2:Io}(std::io::Error),\n}\n\nimpl std::fmt::Display for ${1:Error} {\n\tfn fmt(&self, f: &mut std::fmt::Formatter<\'_>) -> std::fmt::Result {\n\t\twrite!(f, "{self:?}")\n\t}\n}\n\nimpl std::error::Error for ${1:Error} {}',
+    'Error type of a library.' .. alternatives('the `thiserror` crate: `#[derive(thiserror::Error)]`', '`anyhow::Result` in a program'))
+add('rust', 'top', 'async main (tokio)', '#[tokio::main]\nasync fn main() -> Result<(), Box<dyn std::error::Error>> {\n\t$0\n\tOk(())\n}', 'Entry point of an async program (`tokio = { version = "1", features = ["full"] }`).', 'Snippet', 'main')
+add('rust', 'top', 'const', 'const ${1:NAME}: ${2:u32} = ${3:0};', 'Constant (inlined at each use).' .. alternatives('`static` for one address in memory'))
+add('rust', 'top', 'mod', 'mod ${1:name};', 'Module in `name.rs` / `name/mod.rs`.' .. alternatives('`mod name { ... }` inline'))
+add('rust', 'top', 'test', '#[test]\nfn ${1:name}() {\n\t$0\n}', 'Unit test (`cargo test`).')
+add('rust', 'body', 'while let', 'while let ${1:Some(item)} = ${2:iterator.next()} {\n\t$0\n}', 'Loop while the pattern matches.')
+add('rust', 'body', 'let else', 'let ${1:Some(value)} = ${2:option} else {\n\t${3:return};\n};', 'Binding that leaves the block when the pattern does not match.')
+add('rust', 'body', 'match Result', 'match ${1:call()} {\n\tOk(${2:value}) => $0,\n\tErr(${3:error}) => ${4:return Err(error.into())},\n}', 'Handles the success and the error.' .. alternatives('`?` to give the error to the caller', '`.unwrap_or_else(|e| ...)`'))
+add('rust', 'body', 'match Option', 'match ${1:option} {\n\tSome(${2:value}) => $0,\n\tNone => ${3:{}},\n}', 'Handles a value that may be absent.' .. alternatives('`if let Some(x) = ...`', '`.unwrap_or(default)`', '`.map(...)`'))
+add('rust', 'body', 'iter map collect', '${1:items}.iter().map(|${2:item}| ${3:item}).collect::<${4:Vec<_>}>()', 'Transforms every element into a new collection.' .. alternatives('`into_iter()` to take the elements', '`for` when there is no result'))
+add('rust', 'body', 'closure', '|${1:args}| ${2:expression}', 'Anonymous function.' .. alternatives('`move |x| ...` to take what it uses (threads)'))
+add('rust', 'body', 'HashMap', 'let mut ${1:map}: std::collections::HashMap<${2:String}, ${3:i32}> = std::collections::HashMap::new();', 'Dictionary.' .. alternatives('`BTreeMap`: sorted keys', '`.entry(k).or_insert(v)` to update'))
+add('rust', 'body', 'String::from', 'String::from("${1}")', 'Owned text.' .. alternatives('`"text".to_string()`', '`&str` to only read it', '`format!`'))
+add('rust', 'body', 'format!', 'format!("${1:{}}", ${2})', 'Builds a String.' .. alternatives('`{name}` reads a variable: `format!("{x} {y:?}")`'))
+add('rust', 'body', 'eprintln!', 'eprintln!("${1:error: {}}", ${2});', 'Prints on the error output.')
+add('rust', 'body', 'assert_eq!', 'assert_eq!(${1:left}, ${2:right});', 'Fails (panics) when the values differ, shows both.' .. alternatives('`assert!(condition, "message")`'))
+add('rust', 'body', 'thread::spawn', 'let ${1:handle} = std::thread::spawn(move || {\n\t$0\n});\n${1:handle}.join().unwrap();', 'Runs a closure in a thread.' .. alternatives('`std::thread::scope` to borrow local values', '`rayon` for data parallelism'))
+add('rust', 'body', 'Arc Mutex', 'let ${1:shared} = std::sync::Arc::new(std::sync::Mutex::new(${2:0}));', 'Value shared and changed by several threads.' .. alternatives('`RwLock`: many readers', '`AtomicUsize` for a counter', '`Rc<RefCell<T>>` in one thread'))
+add('rust', 'body', 'read_to_string', 'let ${1:text} = std::fs::read_to_string(${2:"path"})?;', 'Reads a whole file.' .. alternatives('`BufReader::new(File::open(p)?).lines()` line by line'))
+add('rust', 'body', 'args', 'let ${1:args}: Vec<String> = std::env::args().collect();', 'Command line arguments (`args[0]` = the program).' .. alternatives('the `clap` crate for real options'))
+add('rust', 'body', 'todo!', 'todo!()', 'Not written yet (panics if reached).' .. alternatives('`unimplemented!()`', '`unreachable!()` for an impossible case'))
 
 --------------------------------------------------------------------------------
 -- JavaScript / TypeScript
@@ -255,6 +283,63 @@ add(JS, 'body', 'setTimeout', 'setTimeout(() => {\n\t$0\n}, ${1:1000});', 'Runs 
 add('typescript', 'top', 'interface', 'interface ${1:Name} {\n\t${2:field}: ${3:string};\n}', 'Shape of an object.' .. alternatives('`type Name = { ... }`: can also name unions'))
 add('typescript', 'top', 'type', 'type ${1:Name} = ${2:string | number};', 'Type alias.')
 add('typescript', 'top', 'enum', 'enum ${1:Name} {\n\t${2:Value},\n}', 'Enumeration.' .. alternatives('a union of strings: `type X = "a" | "b"`'))
+add('typescript', 'any', 'function (typed)', 'function ${1:name}(${2:value}: ${3:string}): ${4:void} {\n\t$0\n}', 'Function with the types of its parameters and of its result.')
+add('typescript', 'any', 'async function (typed)', 'async function ${1:name}(${2}): Promise<${3:void}> {\n\t$0\n}', 'Async function, its result in a Promise.')
+add('typescript', 'top', 'type guard', 'function is${1:Type}(${2:value}: unknown): ${2:value} is ${1:Type} {\n\treturn $0;\n}', 'Function that narrows the type in an `if`.')
+add(JS, 'top', 'export default', 'export default ${1:name};', 'Default export of the module (`import name from ...`).' .. alternatives('named exports: `export { a, b }` (better for the completion)'))
+add(JS, 'top', 'export function', 'export function ${1:name}(${2}) {\n\t$0\n}', 'Exported function.')
+add(JS, 'any', 'class extends', 'class ${1:Name} extends ${2:Base} {\n\tconstructor(${3}) {\n\t\tsuper(${3});\n\t\t$0\n\t}\n}', 'Class that inherits another one.')
+add(JS, 'body', 'switch', 'switch (${1:value}) {\n\tcase ${2:0}:\n\t\t$0\n\t\tbreak;\n\tdefault:\n\t\tbreak;\n}', 'Choice between values (compared with `===`).' .. alternatives('an object of functions: `handlers[key]()`'))
+add(JS, 'body', 'while', 'while (${1:condition}) {\n\t$0\n}', 'Loop while the condition is true.')
+add(JS, 'body', 'for in', 'for (const ${1:key} in ${2:object}) {\n\t$0\n}', 'Loop on the keys of an object.' .. alternatives('`Object.entries(object)` with `for of`'))
+add(JS, 'body', 'Object.entries', 'for (const [${1:key}, ${2:value}] of Object.entries(${3:object})) {\n\t$0\n}', 'Loop on the keys and values of an object.')
+add(JS, 'body', 'new Promise', 'new Promise((resolve, reject) => {\n\t$0\n})', 'Promise made from a callback API.' .. alternatives('`util.promisify` (Node)', 'an `async` function'))
+add(JS, 'body', 'Promise.all', 'const [${1:a}, ${2:b}] = await Promise.all([${3:first()}, ${4:second()}]);', 'Waits for several promises at once.' .. alternatives('`Promise.allSettled`: also the failed ones', '`Promise.race` / `Promise.any`'))
+add(JS, 'body', 'destructuring', 'const { ${1:a}, ${2:b} } = ${3:object};', 'Takes fields of an object into variables.' .. alternatives('array: `const [first, ...rest] = list`'))
+add(JS, 'body', 'template string', '`${1:text} \\${${2:value}}`', 'Text with values inside.')
+add(JS, 'body', 'addEventListener', '${1:element}.addEventListener("${2:click}", (${3:event}) => {\n\t$0\n});', 'Reacts to an event of the page.')
+add(JS, 'body', 'querySelector', 'const ${1:element} = document.querySelector("${2:#id}");', 'First element of the page matching a CSS selector.' .. alternatives('`querySelectorAll` for all of them'))
+
+--------------------------------------------------------------------------------
+-- Node.js (in the .js / .ts files)
+--------------------------------------------------------------------------------
+add(JS, 'top', 'require', "const ${1:module} = require('${2:module}');", 'Loads a module (CommonJS).' .. alternatives("`import x from 'module'` (ES module, `\"type\": \"module\"` in package.json)"))
+add(JS, 'top', 'import node', "import ${1:fs} from 'node:${2:fs/promises}';", 'Module of Node, the `node:` prefix says it is not from npm.')
+add(JS, 'top', 'module.exports', 'module.exports = { ${1} };', 'Exports of a CommonJS module.' .. alternatives('`export` in an ES module'))
+add(JS, 'top', 'async main', 'async function main() {\n\t$0\n}\n\nmain().catch((error) => {\n\tconsole.error(error);\n\tprocess.exit(1);\n});', 'Entry point of a Node script that awaits.' .. alternatives('top-level `await` in an ES module (.mjs)'), 'Snippet', 'main')
+add(JS, 'top', '__dirname (ESM)', "import { fileURLToPath } from 'node:url';\nimport path from 'node:path';\n\nconst __dirname = path.dirname(fileURLToPath(import.meta.url));", 'The folder of the file in an ES module (no `__dirname` there).' .. alternatives('`import.meta.dirname` (Node 20.11+)'))
+add(JS, 'body', 'readFile', "const ${1:text} = await fs.readFile(${2:path}, 'utf8');", 'Reads a whole file (`node:fs/promises`).' .. alternatives('`fs.readFileSync` in a small script', '`createReadStream` for a big file'))
+add(JS, 'body', 'writeFile', "await fs.writeFile(${1:path}, ${2:text}, 'utf8');", 'Writes a whole file (`node:fs/promises`).')
+add(JS, 'body', 'path.join', 'path.join(${1:__dirname}, ${2:"file"})', 'Builds a path with the right separators (`node:path`).' .. alternatives('`path.resolve` for an absolute path'))
+add(JS, 'body', 'process.argv', 'const ${1:args} = process.argv.slice(2);', 'Command line arguments (0: node, 1: the script).' .. alternatives('`util.parseArgs` (Node 18.3+) for options'))
+add(JS, 'body', 'process.env', 'const ${1:value} = process.env.${2:NAME} ?? ${3:"default"};', 'Environment variable, with a default value.')
+add(JS, 'body', 'exec', "const { stdout } = await promisify(exec)(${1:'ls'});", 'Runs a shell command (`node:child_process` + `node:util`).' .. alternatives('`execFile` / `spawn`: no shell, arguments as a list'))
+add(JS, 'top', 'http server', "import http from 'node:http';\n\nconst server = http.createServer((request, response) => {\n\tresponse.writeHead(200, { 'Content-Type': 'text/plain' });\n\tresponse.end('${1:ok}');\n});\nserver.listen(${2:3000}, () => console.log('http://localhost:${2:3000}'));", 'Minimal HTTP server.' .. alternatives('`express` / `fastify` for routes'))
+add(JS, 'top', 'express', "import express from 'express';\n\nconst app = express();\napp.use(express.json());\n\napp.get('${1:/}', (request, response) => {\n\tresponse.json({ $0 });\n});\n\napp.listen(${2:3000}, () => console.log('http://localhost:${2:3000}'));", 'Express server with a route.' .. alternatives('`fastify`', '`node:http` without dependency'))
+add(JS, 'body', 'EventEmitter', "const ${1:emitter} = new EventEmitter();\n${1:emitter}.on('${2:event}', (${3:data}) => {\n\t$0\n});", 'Events of Node (`node:events`).')
+
+--------------------------------------------------------------------------------
+-- React (.jsx / .tsx)
+--------------------------------------------------------------------------------
+local REACT = { 'javascriptreact', 'typescriptreact' }
+add(REACT, 'top', 'component', 'export function ${1:Name}(${2:{ ${3:children} \\}}) {\n\treturn (\n\t\t<${4:div}>\n\t\t\t$0\n\t\t</${4:div}>\n\t);\n}', 'Function component.' .. alternatives('`export default function` when it is the only one of the file'))
+add('typescriptreact', 'top', 'component (props)', 'type ${1:Name}Props = {\n\t${2:title}: ${3:string};\n};\n\nexport function ${1:Name}({ ${2:title} }: ${1:Name}Props) {\n\treturn (\n\t\t<${4:div}>\n\t\t\t$0\n\t\t</${4:div}>\n\t);\n}', 'Component with typed props.')
+add(REACT, 'body', 'useState', 'const [${1:value}, set${2:Value}] = useState(${3:initial});', 'State of the component: a new value draws it again.' .. alternatives('`useReducer` for a state with several actions', '`useRef` for a value that must not redraw'))
+add(REACT, 'body', 'useEffect', 'useEffect(() => {\n\t$0\n\treturn () => {};\n}, [${1}]);', 'Runs after the draw when a dependency changed (the returned function cleans up).' .. alternatives('nothing: a value computed from props / state needs no effect', '`useLayoutEffect` before the paint'))
+add(REACT, 'body', 'useRef', 'const ${1:ref} = useRef(${2:null});', 'Value kept between the draws without redrawing (`ref.current`), or a DOM element (`ref={ref}`).')
+add(REACT, 'body', 'useMemo', 'const ${1:value} = useMemo(() => ${2:compute()}, [${3}]);', 'Result kept until a dependency changes (heavy computation).')
+add(REACT, 'body', 'useCallback', 'const ${1:handler} = useCallback((${2}) => {\n\t$0\n}, [${3}]);', 'Same function between the draws (for a `memo` child / a dependency).')
+add(REACT, 'body', 'useContext', 'const ${1:value} = useContext(${2:Context});', 'Reads the value of the nearest `<Context.Provider>`.')
+add(REACT, 'body', 'useReducer', 'const [${1:state}, ${2:dispatch}] = useReducer(${3:reducer}, ${4:initial});', 'State changed by actions: `dispatch({ type: "add" })`.')
+add(REACT, 'top', 'createContext', 'export const ${1:Name}Context = createContext(${2:null});', 'Value shared by every component below a Provider.')
+add(REACT, 'top', 'custom hook', 'export function use${1:Name}(${2}) {\n\tconst [${3:value}, set${4:Value}] = useState(${5:null});\n\t$0\n\treturn ${3:value};\n}', 'Reusable logic made of hooks (its name starts with `use`).')
+add(REACT, 'body', 'map (list)', '{${1:items}.map((${2:item}) => (\n\t<${3:li} key={${2:item}.${4:id}}>{${2:item}.${5:name}}</${3:li}>\n))}', 'List of elements (each one with a stable `key`).')
+add(REACT, 'body', 'conditional', '{${1:condition} && ${2:<p>text</p>}}', 'Draws an element only when the condition is true.' .. alternatives('`condition ? <A /> : <B />`', '`return null` early'))
+add(REACT, 'body', 'onClick', 'onClick={() => ${1:handle()}}', 'Click handler.')
+add(REACT, 'body', 'onChange (input)', 'value={${1:value}}\nonChange={(event) => set${2:Value}(event.target.value)}', 'Controlled field.')
+add(REACT, 'body', 'onSubmit (form)', 'onSubmit={(event) => {\n\tevent.preventDefault();\n\t$0\n}}', 'Form sent without reloading the page.')
+add(REACT, 'body', 'fragment', '<>\n\t$0\n</>', 'Several elements without a wrapping tag.')
+add(REACT, 'top', 'createRoot', "import { createRoot } from 'react-dom/client';\n\ncreateRoot(document.getElementById('${1:root}')).render(<${2:App} />);", 'Entry point of a React app.', 'Snippet', 'main')
 
 --------------------------------------------------------------------------------
 -- HTML / CSS
@@ -368,7 +453,7 @@ local function header_of(language, file)
 end
 
 -- Special skeletons ([spe]): shown between < and >, which do not count in the matching ('header' is what is compared)
-add({ 'c', 'cpp', 'python', 'make' }, 'top', '<header>', header_of,
+add({ 'c', 'cpp', 'python', 'make', 'javascript', 'typescript', 'rust', 'css', 'scss' }, 'top', '<header>', header_of,
     'Header of the file: edition date, file name and description (the author is left to fill in).' ..
     alternatives('`Ctrl+H` writes the complete Xartania header, with the ASCII title'),
     'Snippet', nil, { match = 'header', special = true })
@@ -447,7 +532,12 @@ end
 --------------------------------------------------------------------------------
 -- Context and items
 --------------------------------------------------------------------------------
-local functions = { function_definition = true, function_declaration = true, lambda_expression = true, method_definition = true }
+local functions = {
+    function_definition = true, function_declaration = true, lambda_expression = true, method_definition = true,
+    arrow_function = true, function_expression = true, generator_function_declaration = true, -- JavaScript / TypeScript
+    function_item = true, closure_expression = true,                                              -- Rust
+}
+local bodies = { compound_statement = true, statement_block = true } -- C / C++, JavaScript / TypeScript: a { } block
 
 -- The cursor is inside a function (C / C++: a { } block of a function, Python / Lua: a function)
 -- Without a treesitter parser: unclosed { before the cursor (braces in strings and comments are not skipped)
@@ -484,9 +574,10 @@ function M.in_body_uncached(buf, row, col)
     local trees = ok and parser and parser:parse()
     if not trees or not trees[1] then return brace_depth(buf, row, col) > 0 end
     local node = trees[1]:root():named_descendant_for_range(row, math.max(col - 1, 0), row, math.max(col - 1, 0))
+    local rust = vim.bo[buf].filetype == 'rust'
     while node do
         local type = node:type()
-        if type == 'compound_statement' or functions[type] then return true end
+        if bodies[type] or functions[type] or (rust and type == 'block') then return true end
         -- A body not finished yet ('f() { mai }') is read as the value of a declaration: the { } after a function declarator
         if type == 'initializer_list' then
             local declaration = node:parent()
@@ -514,7 +605,8 @@ function M.items(filetype, context, file)
         return (language == 'c' or language == 'cpp') and M.preprocessor(language, context == 'line', file) or result
     end
     for _, entry in ipairs(entries) do
-        if vim.tbl_contains(entry.languages, language) then
+        -- The language ('javascript' for a .jsx too) or the exact file type (the React entries: .jsx / .tsx only)
+        if vim.tbl_contains(entry.languages, language) or vim.tbl_contains(entry.languages, filetype) then
             local wanted = entry.context == 'any' or entry.context == context
                 or (context == 'body' and entry.context == 'body')
             -- At the top level: the skeletons and the declarations, in a function: the statements and the word

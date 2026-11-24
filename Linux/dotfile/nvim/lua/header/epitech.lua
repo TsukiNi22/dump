@@ -57,6 +57,28 @@ local function InsertHeaderCPP()
     vim.api.nvim_buf_set_lines(0, 0, 0, false, header)
 end
 
+-- Languages with the /* */ comments of C (JavaScript, TypeScript, Rust, CSS...): the C header without its include
+local block_comment_exts = {
+    js = true, jsx = true, mjs = true, cjs = true, ts = true, tsx = true, mts = true, cts = true,
+    rs = true, css = true, scss = true, less = true, go = true, java = true, kt = true, cs = true,
+}
+
+local function InsertHeaderBlockComment()
+    local filename = vim.fn.expand("%:t")
+    local year = os.date("%Y")
+    local header = {
+        "/*",
+        "** EPITECH PROJECT, " .. year,
+        "** " .. filename,
+        "** File description:",
+        "** You know, I don t think there are good or bad descriptions,",
+        "** for me, life is all about functions...",
+        "*/",
+        "",
+    }
+    vim.api.nvim_buf_set_lines(0, 0, 0, false, header)
+end
+
 local function InsertHeaderHHeader()
     local filename = vim.fn.expand("%:t")
     local year = os.date("%Y")
@@ -132,6 +154,8 @@ local function InsertHeader()
         InsertHeaderLineComment("#")
     elseif ext == "hs" then
         InsertHeaderHaskell()
+    elseif block_comment_exts[ext] then
+        InsertHeaderBlockComment()
     elseif AsmCommentMark(ext) then
         InsertHeaderLineComment(AsmCommentMark(ext))
     else
