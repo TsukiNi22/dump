@@ -288,6 +288,7 @@ pkg_name() {
         rpm:*) echo "$1" ;;
         # debian-like
         deb:clang-tools-extra) echo "clangd" ;;
+        deb:rust) echo "rustc" ;;
         deb:ShellCheck) echo "shellcheck" ;;
         deb:vim-enhanced) echo "vim" ;;
         deb:gcc-c++) echo "g++" ;;
@@ -311,6 +312,7 @@ pkg_name() {
         arch:vim-enhanced) echo "vim" ;;
         arch:gcc-c++) echo "gcc" ;;
         arch:clang-tools-extra) echo "clang" ;;
+        arch:cargo) ;; # In the rust package
         arch:ShellCheck) echo "shellcheck" ;;
         arch:gh) echo "github-cli" ;;
         arch:gtest-devel) echo "gtest" ;;
