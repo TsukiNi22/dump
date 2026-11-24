@@ -47,7 +47,7 @@ sudo make
 | Config | Content |
 | ------ | ------- |
 | `Zsh` | `.zshrc` with `Oh-My-Zsh`, `zoxide`, aliases (git, make, cmake, docker...) |
-| `Neovim` | `lazy.nvim`, `rose-pine`, `nvim-treesitter`, `nvim-cmp`, Xartania / Epitech headers & protos |
+| `Neovim` | `lazy.nvim`, `rose-pine`, `nvim-treesitter`, `nvim-cmp`, Xartania / Epitech headers & protos, language servers (C / C++, asm, JS / TS / React / Node, Rust, Python, Lua, shell, HTML / CSS, JSON / YAML / TOML, Markdown, CMake) with the help under the mouse |
 | `Fastfetch` | Random picture at each launch (`rdm_img.sh`, `chafa`) |
 | `Tmux` | `zsh` as default shell |
 | `Git` | Global ignore (`~/.config/git/ignore`) |
