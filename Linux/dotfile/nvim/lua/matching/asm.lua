@@ -429,7 +429,276 @@ local directives = {
     { 'qword', 'qword', 'Size of a memory operand: 8 bytes (`inc qword [counter]`).' },
     { 'rel', 'rel', 'rip-relative address: `[rel label]` (position independent).' },
     { 'wrt ..plt', 'wrt ..plt', 'Calls a function of a shared library through the PLT: `call printf wrt ..plt` (PIE).' },
+    { 'tword', 'tword', 'Size of a memory operand: 10 bytes (x87 `fld tword [x]`).' },
+    { 'oword', 'oword', 'Size of a memory operand: 16 bytes (an xmm register).' },
+    { 'yword', 'yword', 'Size of a memory operand: 32 bytes (a ymm register, AVX).' },
+    { 'zword', 'zword', 'Size of a memory operand: 64 bytes (a zmm register, AVX-512).' },
+    { 'abs', 'abs', 'Absolute address: `[abs label]` when `default rel` is on (needs a non-PIE link for a label).' },
+    { 'strict', 'strict', 'Keeps the size written for an immediate: `push strict dword 1` (NASM would choose the short form).' },
+    { 'nosplit', 'nosplit', '`[nosplit eax*2]`: keeps `eax*2` as an index instead of turning it into `[eax + eax]`.' },
+    { 'short', 'short', 'Jump of -128 to +127 bytes (2-byte instruction): `jmp short .loop`.' },
+    { 'near', 'near', 'Jump / call with a 32-bit displacement (the default in 64-bit code).' },
+    { 'far', 'far', 'Jump / call to another segment (segment:offset): never in a Linux program.' },
+    { 'seg', 'seg', '`seg label`: segment of a label (16-bit code only).' },
+    { 'wrt', 'wrt', '"With respect to": `label wrt ..plt` / `..got` / `..gotpcrel` / `..gotoff` / `..sym` / `..tlsie` (position independent and thread local symbols).' },
+    { 'incbin', 'incbin "${1:file.bin}"', 'Inserts the bytes of a file as they are (`incbin "font.bin", 16, 256`: skip 16 bytes, take 256).' },
+    { 'istruc', 'istruc ${1:name}\n\tat ${1:name}.${2:field}, ${3:dq 0}\niend', 'Instance of a `struc` in the data: one `at name.field, value` per field, then `iend`.' },
+    { 'at', 'at ${1:name}.${2:field}, ${3:dq 0}', 'Value of one field inside `istruc` / `iend`.' },
+    { 'iend', 'iend', 'End of an `istruc`.' },
+    { 'endstruc', 'endstruc', 'End of a `struc` (defines `name_size`).' },
+    { 'org', 'org ${1:0x7c00}', 'Address the code is loaded at (`-f bin` only: boot sectors, .com files).' },
+    { 'cpu', 'cpu ${1:x64}', 'Refuses the instructions of a newer CPU than the one given.' },
+    { 'common', 'common ${1:name} ${2:8}', 'Uninitialized variable shared between files (merged by the linker).' },
+    { 'absolute', 'absolute ${1:0}', 'Following labels are numbers from that address, no byte emitted (like a `struc`).' },
+    { 'alignb', 'alignb ${1:16}', '`align` for `.bss`: reserves instead of writing `nop`.' },
+    { 'dt', '${1:name} dt ${2:0.0}', 'Defines a 10-byte x87 float.' },
+    { 'do', '${1:name} do ${2:0}', 'Defines octowords (16 bytes).' },
+    { 'rest', '${1:name} rest ${2:1}', 'Reserves 10-byte words in `.bss`.' },
+    { 'reso', '${1:name} reso ${2:1}', 'Reserves 16-byte words in `.bss`.' },
+    -- Preprocessor (runs before the assembly: text and numbers known at assembly time only)
+    { '%xdefine', '%xdefine ${1:NAME} ${2:value}', 'Like `%define`, but the value is expanded right now (`%define` expands it at each use).' },
+    { '%undef', '%undef ${1:NAME}', 'Removes a `%define`.' },
+    { '%assign', '%assign ${1:NAME} ${2:0}', 'Numeric variable of the preprocessor, can be assigned again (`%assign i i+1` in a `%rep`).' },
+    { '%if', '%if ${1:condition}\n\t$0\n%endif', 'Assembles the lines when the expression is not 0 (`&&` `||` `^^` `==` `!=` `<` `>`...).' },
+    { '%elif', '%elif ${1:condition}', 'Else branch of `%if` with a condition.' },
+    { '%else', '%else', 'Else branch of `%if` / `%ifdef`...' },
+    { '%endif', '%endif', 'End of `%if` / `%ifdef` / `%ifidn`...' },
+    { '%ifdef', '%ifdef ${1:NAME}\n\t$0\n%endif', 'Assembles the lines when the `%define` exists (`nasm -DNAME` included).' },
+    { '%ifndef', '%ifndef ${1:NAME}\n\t$0\n%endif', 'Assembles the lines when the `%define` does not exist (include guard of a .inc).' },
+    { '%ifidn', '%ifidn ${1:%1}, ${2:rax}\n\t$0\n%endif', 'Same text (case sensitive): `%ifidn %1, rax` in a macro. `%ifidni`: case insensitive.' },
+    { '%ifnum', '%ifnum ${1:%1}\n\t$0\n%endif', 'The text is a number. `%ifid`: an identifier, `%ifstr`: a string, `%iftoken`: one token, `%ifempty`: nothing.' },
+    { '%ifmacro', '%ifmacro ${1:name}\n\t$0\n%endif', 'The macro exists. `%ifctx`: the current context is the one given.' },
+    { '%rep', '%rep ${1:count}\n\t$0\n%endrep', 'Repeats the lines (with `%assign` to count). `%exitrep` leaves the loop.' },
+    { '%endrep', '%endrep', 'End of `%rep`.' },
+    { '%exitrep', '%exitrep', 'Leaves the current `%rep` loop.' },
+    { '%endmacro', '%endmacro', 'End of `%macro`.' },
+    { '%imacro', '%imacro ${1:name} ${2:1}\n\t$0\n%endmacro', 'Macro called without caring about the case.' },
+    { '%rotate', '%rotate ${1:1}', 'Shifts the arguments of the macro: `%rotate 1` -> `%1` is the old `%2` (walk a variable list of arguments).' },
+    { '%local', '%local ${1:name}:${2:qword}', 'Local variable on the stack frame (with `%stacksize`), `name` = `rbp - n`.' },
+    { '%push', '%push ${1:context}', 'Opens a context: its `%$name` labels / defines are private to it (nested macros, if / endif macros).' },
+    { '%pop', '%pop', 'Closes the context opened by `%push`.' },
+    { '%strlen', '%strlen ${1:LEN} ${2:\'text\'}', 'Length of a string, in a define.' },
+    { '%substr', '%substr ${1:NAME} ${2:\'text\'} ${3:1}, ${4:2}', 'Part of a string (start at 1, length).' },
+    { '%strcat', '%strcat ${1:NAME} ${2:\'a\'}, ${3:\'b\'}', 'Joins strings into a define.' },
+    { '%defstr', '%defstr ${1:NAME} ${2:text}', 'Define whose value is the text turned into a string.' },
+    { '%error', '%error "${1:message}"', 'Stops the assembly with a message. `%warning`: goes on, `%fatal`: stops at once.' },
+    { '%warning', '%warning "${1:message}"', 'Warning of the assembler (goes on).' },
+    { '%use', '%use ${1:altreg}', 'Standard macro package: `altreg` (r0-r15 names), `smartalign`, `fp` (float macros), `ifunc`.' },
+    { '%pragma', '%pragma ${1:limit} ${2:passes} ${3:1000}', 'Option of the assembler for this file.' },
+    { '%line', '%line ${1:1} ${2:"file.c"}', 'Line number and file reported by the errors (generated code).' },
 }
+
+--------------------------------------------------------------------------------
+-- Operators and special symbols (NASM): what the strange tokens of a line mean (help under the mouse / K)
+--------------------------------------------------------------------------------
+-- { token, doc }
+local symbols = {
+    { '$', '**Current address**: where the line starts (instruction or data). `len equ $ - msg` right after `msg db ...` = length of msg. Before a name, `$` makes it a label even if it is a register / keyword: `$rax`.' },
+    { '$$', '**Start of the current section**. `$ - $$` = offset inside the section: `times 510 - ($ - $$) db 0` pads a boot sector.' },
+    { '+', 'Addition, computed by the assembler (constants, addresses): `[rdi + 8]`, `msg + 1`.' },
+    { '-', 'Subtraction / negation, computed by the assembler: `$ - msg`, `[rbp - 8]`.' },
+    { '*', 'Multiplication by the assembler; inside `[ ]` the scale of the index: `[rdi + rsi*8]` (1, 2, 4 or 8).' },
+    { '/', '**Unsigned** division by the assembler (`-1 / 2` is huge). Signed: `//`.' },
+    { '//', '**Signed** division by the assembler: `-7 // 2` = -3. Unsigned: `/`.' },
+    { '%', '**Unsigned** modulo by the assembler (a lone `%` between two values). Signed: `%%`. Before a name: the preprocessor (`%define`, `%1`...).' },
+    { '%%', 'Between two values: **signed** modulo by the assembler. Before a name (`%%loop`): **label local to one use of a macro** (each expansion gets its own name, the same macro can be used twice).' },
+    { '<<', 'Shift left by the assembler: `1 << 4` = 16 (flags: `O_CREAT equ 1 << 6`).' },
+    { '>>', '**Logical** shift right by the assembler (zeros come in).' },
+    { '<<<', 'Shift left by the assembler (same as `<<`, written next to `>>>`).' },
+    { '>>>', '**Arithmetic** shift right by the assembler: the sign is kept (`-16 >>> 2` = -4).' },
+    { '&', 'Bitwise AND by the assembler: `size & ~15`.' },
+    { '|', 'Bitwise OR by the assembler: `PROT_READ | PROT_WRITE`.' },
+    { '^', 'Bitwise XOR by the assembler.' },
+    { '~', 'Bitwise NOT by the assembler: `~0xF` = ...FFF0 (`and rsp, ~15` aligns).' },
+    { '!', 'Logical NOT in an expression / `%if`: 1 when the value is 0.' },
+    { '&&', 'Logical AND in an expression / `%if` (1 or 0).' },
+    { '||', 'Logical OR in an expression / `%if` (1 or 0).' },
+    { '^^', 'Logical XOR in an expression / `%if`: one of the two is true, not both.' },
+    { '==', 'Equal, in an expression / `%if` (`=` works too).' },
+    { '=', 'Equal, in an expression / `%if` (same as `==`).' },
+    { '!=', 'Not equal, in an expression / `%if` (`<>` works too).' },
+    { '<>', 'Not equal, in an expression / `%if` (same as `!=`).' },
+    { '<', 'Less than (signed), in an expression / `%if`.' },
+    { '>', 'Greater than (signed), in an expression / `%if`.' },
+    { '<=', 'Less or equal (signed), in an expression / `%if`.' },
+    { '>=', 'Greater or equal (signed), in an expression / `%if`.' },
+    { '<=>', 'Signed comparison by the assembler: -1 (less), 0 (equal), 1 (greater).' },
+    { '?', 'Ternary of the assembler: `cond ? a : b`. Alone after `db` / `dq` (`buffer db ?`): an undefined value (nothing written in `.bss`).' },
+    { ':', 'After a name: a **label** (`main:`, `.loop:`). In an operand: a segment override (`fs:[0]`, thread local storage) or `%if a ? b : c`.' },
+    { '[', '**Memory operand**: the value at the address `[base + index*scale + displacement]` (no brackets = the address / the register itself). Size when nothing tells it: `qword [x]`.' },
+    { ']', 'End of a memory operand `[...]`.' },
+    { ',', 'Separates the operands: destination first in NASM (Intel), `mov dst, src`.' },
+    { '.', 'Before a name (`.loop`): **local label**, attached to the last label without a dot (the full name is `function.loop`, usable from elsewhere). `.text` after `section`: a section name.' },
+    { '..@', '`..@name`: label that is not attached to the last normal label (a label made by a macro that must not cut the `.local` labels of the code).' },
+    { '..start', 'Entry point of a program for the `obj` / `bin` formats (Linux: `_start` + `global _start`).' },
+    { '..plt', '`call printf wrt ..plt`: through the PLT of the shared libraries (PIE executable, libc).' },
+    { '..got', '`mov rax, [rel var wrt ..got]`: address of a symbol of a shared library, read from the GOT (PIE).' },
+    { '..gotpcrel', '`wrt ..gotpcrel`: GOT entry addressed relative to rip (64-bit PIE).' },
+    { '..gotoff', '`wrt ..gotoff`: offset from the GOT (32-bit PIC).' },
+    { '..sym', '`wrt ..sym`: the symbol itself, not its section (shared libraries).' },
+    { '..tlsie', '`wrt ..tlsie`: thread local variable (initial exec model): `mov rax, [rel var wrt ..tlsie]` then `fs:[rax]`.' },
+    { '%0', 'In a macro: **number of arguments** given at the call.' },
+    { '%00', 'In a macro: the label written before the call of the macro (on the same line).' },
+    { '%+', '`a%+b`: glues two tokens into one (`reg%+%1` -> `regx`).' },
+    { '%?', 'In a macro: its name as it was called.' },
+    { '%??', 'In a macro: its name as it was declared.' },
+    { '%$', '`%$name`: label / define **private to the current context** (`%push` / `%pop`). `%$$name`: the context outside it.' },
+    { '%{', '`%{1:3}`: arguments 1 to 3 of the macro, `%{-1}`: the last one, `%{2:-1}`: from the 2nd to the last.' },
+    { '%[', '`%[expression]`: expands the expression right now (inside `%define`, a name built from pieces: `%[reg]d`).' },
+    { '%-', '`%-1`: the **inverted condition code** of argument 1 (`j%-1` with `%1` = `z` gives `jnz`).' },
+    { '\'', '`\'text\'`: string or chars, written as they are (no escape). Several chars make a number: `mov eax, \'abcd\'` (little endian).' },
+    { '"', '`"text"`: string, written as it is (no escape: `10` for a newline, `0` at the end of a C string).' },
+    { '`', '`` `text\\n` ``: string with **C escapes**: `\\n` `\\t` `\\0` `\\\\` `\\`` `\\xNN` `\\u263a` (UTF-8).' },
+}
+
+-- __?NAME?__ (the __NAME__ form also works): values known by the assembler
+local special = {
+    FILE = 'Name of the file being assembled (a string).', LINE = 'Number of the current line.',
+    BITS = 'Current mode: 16, 32 or 64 (`bits 64`).', OUTPUT_FORMAT = 'Format given to `-f`: `elf64`, `bin`, `win64`...',
+    SECT = 'Name of the current section (as a macro).', DATE = 'Date of the assembly, `"YYYY-MM-DD"`.',
+    TIME = 'Time of the assembly, `"HH:MM:SS"`.', PASS = 'Pass of the assembler (1 = labels not known yet, 2 = final).',
+    NASM_VER = 'Version of NASM as a string (`"2.16.03"`).', NASM_VERSION_ID = 'Version of NASM as a number (`0x02100300`), for `%if`.',
+    NASM_MAJOR = 'Major version of NASM.', NASM_MINOR = 'Minor version of NASM.',
+    USE_ALTREG = 'Defined after `%use altreg`.', float32 = '`__?float32?__(1.5)`: the bits of a float, usable as an integer (`mov eax, __?float32?__(1.5)`).',
+    float64 = '`__?float64?__(1.5)`: the bits of a double as an integer (`mov rax, __?float64?__(1.5)`).',
+    Infinity = 'Floating point infinity (in `dd` / `dq`).', QNaN = 'Quiet NaN (in `dd` / `dq`).', SNaN = 'Signaling NaN.',
+    utf16 = '`__?utf16?__("text")`: the string in UTF-16 (`dw __?utf16?__("é")`).', utf32 = '`__?utf32?__("text")`: the string in UTF-32.',
+}
+
+--------------------------------------------------------------------------------
+-- GAS (AT&T syntax, .s / .S files): its notations (the instructions and registers come from asm-lsp)
+--------------------------------------------------------------------------------
+local gas_symbols = {
+    { '$', '**Immediate** (a value, not an address): `movq $60, %rax`. Without `$`, a number or a label is a memory address: `movq 60, %rax` reads the memory at 60!' },
+    { '%', '**Register** prefix: `%rax`, `%edi`, `%xmm0`.' },
+    { '(', '**Memory operand**: `disp(base, index, scale)` = `[base + index*scale + disp]` in Intel: `8(%rdi,%rsi,4)`. `label(%rip)`: rip-relative (PIE).' },
+    { ')', 'End of a memory operand `disp(base, index, scale)`.' },
+    { '*', 'Indirect jump / call: `jmp *%rax`, `call *(%rbx)` (the target is in the register / memory). Between values: multiplication.' },
+    { '.', 'Alone in an expression: the **current address** (`len = . - msg`). Before a name: a directive (`.text`, `.globl`).' },
+    { '@', '`@function` / `@object` (in `.type`), `@progbits` / `@nobits` (in `.section`), `printf@PLT`, `var@GOTPCREL(%rip)`.' },
+    { '#', 'Comment until the end of the line (`/* */` too in a .S file, which goes through the C preprocessor).' },
+    { ';', 'Separates two instructions on one line (not a comment in GAS!).' },
+    { ',', 'Separates the operands: **source first**, destination last in AT&T (`movq %rsi, %rdi` copies rsi into rdi).' },
+    { ':', 'After a name: a label. `1:` is a numeric label, jumped to with `1f` (next one, forward) / `1b` (previous one, backward).' },
+    { '\\', '`\\name`: argument of a `.macro` inside its body.' },
+    { '=', '`name = value`: constant (same as `.set` / `.equ`).' },
+}
+local gas_directives = {
+    ['.text'] = 'Code section.', ['.data'] = 'Initialized data section.', ['.bss'] = 'Zeroed data section.',
+    ['.section'] = '`.section .rodata` / `.section .note.GNU-stack,"",@progbits` (non executable stack).',
+    ['.globl'] = 'Exports a label to the linker (`.globl main`).', ['.global'] = 'Same as `.globl`.',
+    ['.type'] = '`.type name, @function` / `@object`: kind of the symbol (for the debugger, the PLT).',
+    ['.size'] = '`.size name, . - name`: size of the symbol.', ['.byte'] = 'Bytes (1 byte each).',
+    ['.word'] = '2-byte values (`.short`, `.hword`).', ['.short'] = '2-byte values.', ['.long'] = '4-byte values (`.int`).',
+    ['.int'] = '4-byte values.', ['.quad'] = '8-byte values (pointers, longs).', ['.ascii'] = 'String without the ending 0.',
+    ['.asciz'] = 'String **with** an ending 0 (`.string` too).', ['.string'] = 'String with an ending 0.',
+    ['.zero'] = '`.zero n`: n bytes at 0.', ['.skip'] = '`.skip n, fill`: n bytes (0 by default).', ['.space'] = 'Same as `.skip`.',
+    ['.align'] = 'Alignment (in bytes on x86: `.align 16`).', ['.p2align'] = '`.p2align 4`: aligned on 2^4 = 16 bytes.',
+    ['.balign'] = '`.balign 16`: aligned on 16 bytes (always bytes).', ['.comm'] = '`.comm name, size, align`: shared uninitialized variable.',
+    ['.lcomm'] = 'Local uninitialized variable in `.bss`.', ['.set'] = '`.set name, value`: constant.', ['.equ'] = '`.equ name, value`: constant.',
+    ['.macro'] = '`.macro name arg1, arg2` ... `.endm`: macro (`\\arg1` inside).', ['.endm'] = 'End of `.macro`.',
+    ['.rept'] = '`.rept n` ... `.endr`: repeats the lines.', ['.endr'] = 'End of `.rept` / `.irp`.',
+    ['.if'] = '`.if expr` ... `.endif`.', ['.ifdef'] = 'The symbol is defined.', ['.endif'] = 'End of `.if`.',
+    ['.include'] = 'Inserts another file.', ['.intel_syntax'] = '`.intel_syntax noprefix`: the rest of the file in Intel syntax.',
+    ['.att_syntax'] = 'Back to the AT&T syntax.', ['.file'] = 'Name of the source file (debug info).', ['.loc'] = 'Line of the source (debug info).',
+    ['.cfi_startproc'] = 'Start of the unwind information of a function (exceptions, backtraces).', ['.cfi_endproc'] = 'End of the unwind information.',
+    ['.ident'] = 'Version of the compiler written in the object.', ['.weak'] = 'Weak symbol: replaced by a normal one of the same name.',
+}
+
+--------------------------------------------------------------------------------
+-- Tokens of a line (what is under the mouse): names, numbers, strings and the operators above
+--------------------------------------------------------------------------------
+local operators = { '<=>', '<<<', '>>>', '..@', '%%', '%$', '%+', '%??', '%?', '%{', '%[', '%-', '$$', '<<', '>>', '//', '&&', '||',
+    '^^', '==', '!=', '<>', '<=', '>=' } -- Longest first; the 1-char ones are any other punctuation
+
+-- Token at the 1-based byte column of a line: text, kind ('word', 'number', 'string', 'symbol', 'preproc', 'special')
+-- syntax: 'nasm' or 'gas'. Nothing in a comment
+function M.token_at(text, column, syntax)
+    local comment = syntax == 'gas' and '#' or ';'
+    local position = 1
+    while position <= #text do
+        local char = text:sub(position, position)
+        local token, kind
+        if char:match('%s') then
+            token = text:match('^%s+', position)
+        elseif char == comment then
+            return nil
+        elseif char == '"' or char == "'" or char == '`' then
+            local finish = text:find(char, position + 1, true)
+            token, kind = text:sub(position, finish or #text), 'string'
+        elseif syntax == 'nasm' and text:find('^__%??[%a_][%w_]-%??__', position) then
+            token, kind = text:match('^(__%??[%a_][%w_]-%??__)', position), 'special'
+        elseif text:find('^%d', position) then
+            token, kind = text:match('^%d[%w_.]*', position), 'number'
+        elseif syntax == 'nasm' and text:find('^%%%%[%a_.]', position) then
+            token, kind = text:match('^%%%%[%w_.]+', position), 'preproc' -- %%label
+        elseif syntax == 'nasm' and text:find('^%%%$+[%a_.]', position) then
+            token, kind = text:match('^%%%$+[%w_.]+', position), 'preproc' -- %$label
+        elseif syntax == 'nasm' and text:find('^%%%d', position) then
+            token, kind = text:match('^%%%d+', position), 'preproc' -- %1
+        elseif syntax == 'nasm' and text:find('^%%%a', position) then
+            token, kind = text:match('^%%%a+', position), 'word' -- %define
+        elseif syntax == 'nasm' and text:find('^%.%.[%a@]', position) then
+            token, kind = text:match('^%.%.@?[%w_.]*', position), 'word' -- ..plt, ..@label
+        elseif syntax == 'gas' and text:find('^%%[%a]', position) then
+            token, kind = text:match('^%%[%w]+', position), 'word' -- %rax
+        elseif char:match('[%a_]') or (char:match('[.@?$]') and text:find('^.[%a_]', position)) then
+            token, kind = text:match('^[%a_.@?$][%w_.@?$]*', position), 'word' -- Names, .loop, $rax, ?name ('$', '.', '?' alone: symbols)
+        else
+            for _, operator in ipairs(operators) do
+                if text:sub(position, position + #operator - 1) == operator then token = operator break end
+            end
+            token, kind = token or char, 'symbol'
+        end
+        if column >= position and column < position + #token then return kind and token, kind end
+        position = position + #token
+    end
+end
+
+-- '0x41', '41h', '0b101', '101b', '0o17', '17q', '1_000' -> number (nil when it is not one)
+local function number_value(token)
+    local text = token:gsub('_', ''):lower()
+    local digits, base
+    if text:match('^0x%x+$') then digits, base = text:sub(3), 16
+    elseif text:match('^0b[01]+$') then digits, base = text:sub(3), 2
+    elseif text:match('^0[oq][0-7]+$') then digits, base = text:sub(3), 8
+    elseif text:match('^0d%d+$') then digits, base = text:sub(3), 10
+    elseif text:match('^%d%x*h$') then digits, base = text:sub(1, -2), 16
+    elseif text:match('^[01]+[by]$') then digits, base = text:sub(1, -2), 2
+    elseif text:match('^[0-7]+[oq]$') then digits, base = text:sub(1, -2), 8
+    elseif text:match('^%d+d?$') then digits, base = text:gsub('d$', ''), 10 end
+    return digits and tonumber(digits, base)
+end
+
+local function number_doc(token)
+    local value = number_value(token)
+    if not value then
+        if token:match('^%d+%.%d*') then return '**Float**  `' .. token .. '` (in `dd` = float, `dq` = double, `dt` = x87; as an integer: `__?float64?__(' .. token .. ')`)' end
+        return nil
+    end
+    local binary = {}
+    local rest = value
+    repeat
+        table.insert(binary, 1, tostring(rest % 2))
+        rest = math.floor(rest / 2)
+    until rest == 0
+    local lines = { '**Number**  `' .. token .. '`', '', '---', '',
+        '- decimal `' .. string.format('%d', value) .. '`', '- hexadecimal `0x' .. string.format('%X', value) .. '`',
+        '- octal `0o' .. string.format('%o', value) .. '`', '- binary `0b' .. table.concat(binary) .. '`' }
+    if value >= 32 and value < 127 then table.insert(lines, "- character `'" .. string.char(value) .. "'`") end
+    if value == 10 then table.insert(lines, '- character `\\n` (newline)') end
+    for _, call in ipairs(syscalls) do
+        if call[2] == value then table.insert(lines, '- system call `sys_' .. call[1] .. '` when it is put in rax') break end
+    end
+    vim.list_extend(lines, { '', '**Bases**  hex `0x1F` / `1Fh`, binary `0b101` / `101b`, octal `0o17` / `17q`, `_` between digits (`1_000_000`)' })
+    return table.concat(lines, '\n')
+end
+-- Written inside an operand (after the mnemonic), not at the start of a line
+local operand_keywords = {}
+for _, name in ipairs({ 'byte', 'word', 'dword', 'qword', 'tword', 'oword', 'yword', 'zword', 'rel', 'abs', 'wrt ..plt',
+    'wrt', 'strict', 'nosplit', 'short', 'near', 'far', 'seg' }) do
+    operand_keywords[name] = true
+end
 local sections = {
     { '.text', 'Code (read + execute).' }, { '.data', 'Initialized data (read + write): db dw dd dq.' },
     { '.rodata', 'Constants (read only): strings, tables.' }, { '.bss', 'Zeroed data (read + write), reserved with resb / resq: no space in the file.' },
@@ -609,7 +878,7 @@ function M.items(context, kinds)
             add({ label = name, kind = kinds.Variable, documentation = markdown(register_doc(registers[name])), data = { tag = 'reg', word = name } })
         end
         for _, directive in ipairs(directives) do
-            if directive[2] == directive[1] then -- Size keywords, rel, wrt ..plt
+            if operand_keywords[directive[1]] then -- Sizes, rel / abs, wrt ..plt, strict, short...
                 add({ label = directive[1], kind = kinds.Keyword, documentation = markdown('**Keyword**  `' .. directive[1] .. '`\n\n---\n\n' .. directive[3]), data = { tag = 'dir', word = directive[1] } })
             end
         end
@@ -677,7 +946,39 @@ local function index_names()
     for _, directive in ipairs(directives) do
         by_name[directive[1]] = by_name[directive[1]] or ('**Directive**  `' .. directive[1] .. '`\n\n---\n\n' .. directive[3])
     end
+    for _, directive in ipairs(directives) do -- 'default rel', 'bits 64': found from their first word too
+        local first = directive[1]:match('^(%S+)%s')
+        if first then by_name[first] = by_name[first] or by_name[directive[1]] end
+    end
     for _, section in ipairs(sections) do by_name[section[1]] = '**Section**  `' .. section[1] .. '`\n\n---\n\n' .. section[2] end
+    for _, symbol in ipairs(symbols) do
+        by_name[symbol[1]] = by_name[symbol[1]] or ('**Operator**  `' .. symbol[1] .. '`\n\n---\n\n' .. symbol[2])
+    end
+end
+
+local function special_doc(token)
+    local name = token:match('^__%??([%w_]-)%??__$')
+    local text = name and special[name]
+    return text and ('**Special symbol**  `' .. token .. '`\n\n---\n\n' .. text .. '\n\n`__?' .. name .. '?__` and `__' .. name .. '__` are the same.')
+end
+
+local symbol_text = {} -- token -> its explanation
+for _, symbol in ipairs(symbols) do symbol_text[symbol[1]] = symbol[2] end
+
+-- Help of the tokens made of signs: %%label, %$label, %1, ..@label, strings, numbers, __?FILE?__
+local function token_help(word, kind)
+    if kind == 'number' then return number_doc(word) end
+    if kind == 'special' then return special_doc(word) end
+    if kind == 'string' then return '**String**  ' .. (word:sub(1, 1) == '`' and 'with escapes' or 'as written') .. '\n\n---\n\n' .. symbol_text[word:sub(1, 1)] end
+    if kind == 'preproc' then
+        if word:match('^%%%%') then
+            return '**Label local to the macro**  `' .. word .. '`\n\n---\n\nEach use of the macro gets its own copy of the label: the same macro can be used twice in a function without a duplicate label.'
+        end
+        if word:match('^%%%$') then return '**Context-local name**  `' .. word .. '`\n\n---\n\n' .. symbol_text['%$'] end
+        if by_name[word] then return by_name[word] end
+        return '**Macro argument**  `' .. word .. '`\n\n---\n\nArgument ' .. word:sub(2) .. ' given to the macro (`%1` = the first). `%0` = how many were given.'
+    end
+    if word:match('^%.%.@') then return '**Macro label**  `' .. word .. '`\n\n---\n\n' .. symbol_text['..@'] end
 end
 
 -- The number put in rax / eax above a 'syscall' (looked for up to 15 lines above, until a label or another syscall)
@@ -698,17 +999,37 @@ local function syscall_above(buf, row)
     end
 end
 
--- Markdown help of the word at (row: 1-based line) of buf, nil when unknown
-function M.help(buf, word, row)
+-- Markdown help of the token at (row: 1-based line) of buf, nil when unknown (kind: of M.token_at)
+function M.help(buf, word, row, kind)
     if not by_name then index_names() end
+    local special_help = token_help(word, kind)
+    if special_help then return special_help end
     local lower = word:lower()
     if lower == 'syscall' and row then
         local call = syscall_above(buf, row)
         if call then return syscall_doc(call) .. '\n\n---\n\n' .. by_name.syscall end
     end
     if by_name[lower] then return by_name[lower] end
+    local name = word:gsub('^%$', '') -- $rax: a label named like a register
     for _, label in ipairs(M.labels(buf)) do
-        if label.name == word then return label_doc(label) end
+        if label.name == name then return label_doc(label) end
+    end
+end
+
+-- GAS (AT&T): its notations, directives, registers (%rax) and numbers; nil for the rest (asm-lsp answers)
+function M.gas_help(word, kind)
+    if not by_name then index_names() end
+    if kind == 'number' then return number_doc(word) end
+    if kind == 'symbol' then
+        for _, symbol in ipairs(gas_symbols) do
+            if symbol[1] == word then return '**Operator (AT&T)**  `' .. word .. '`\n\n---\n\n' .. symbol[2] end
+        end
+        return nil
+    end
+    if gas_directives[word] then return '**Directive**  `' .. word .. '`\n\n---\n\n' .. gas_directives[word] end
+    local register = word:match('^%%(%w+)$')
+    if register and registers[register:lower()] then
+        return register_doc(registers[register:lower()]) .. '\n\n**AT&T**  written `%' .. register:lower() .. '`, the destination is the **last** operand.'
     end
 end
 
