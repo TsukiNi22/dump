@@ -13,6 +13,35 @@ local notes = {
     deprecated = 'Deprecated', todo = 'Todo', pre = 'Pre', post = 'Post', attention = 'Attention',
 }
 
+-- Comments written for a tool, not for the reader (xstyle, clang-tidy, clang-format, eslint, pyright...): never shown
+-- as the description of what follows them
+local directives = {
+    '^xstyle:', '^NOLINT', '^clang%-format%s+o[nf]', '^cppcheck%-suppress', '^IWYU%s+pragma', '^@formatter:',
+    '^LCOV_EXCL', '^GCOVR_EXCL', '^NOSONAR', '^coverity%[', '^codechecker_', '^eslint%-disable', '^eslint%-enable',
+    '^prettier%-ignore', '^biome%-ignore', '^deno%-lint%-ignore', '^@ts%-ignore', '^@ts%-expect%-error', '^@ts%-nocheck',
+    '^@ts%-check', '^istanbul%s+ignore', '^[cv]8%s+ignore', '^noqa', '^type:%s*ignore', '^pylint:', '^pyright:', '^mypy:',
+    '^fmt:%s*o[nf]', '^isort:', '^ruff:', '^shellcheck%s', '^luacheck:', '^stylua:%s*ignore', '^@diagnostic%s',
+}
+
+-- The line of a comment (its markers removed) is an instruction to a tool
+function M.is_directive(line)
+    line = vim.trim(line)
+    for _, pattern in ipairs(directives) do
+        if line:find(pattern) then return true end
+    end
+    return false
+end
+
+-- Text without its tool lines (markdown of a language server included: '// xstyle: ...' left in a hover)
+function M.strip_directives(text)
+    local lines = {}
+    for line in (text .. '\n'):gmatch('(.-)\n') do
+        local bare = line:gsub('^%s*[/#;%-%*]*%s*', '')
+        if not M.is_directive(bare) then table.insert(lines, line) end
+    end
+    return (table.concat(lines, '\n'):gsub('\n\n\n+', '\n\n'))
+end
+
 -- Comment -> { text = { lines }, params = { { name, text } }, returns = {}, throws = {}, notes = { { label, text } } }
 local function parse(doc)
     local result = { text = {}, params = {}, returns = {}, throws = {}, notes = {} }
@@ -63,6 +92,9 @@ function M.markdown(entry)
         table.insert(lines, '*' .. vim.fn.fnamemodify(entry.file, ':t') .. (entry.line and (':' .. entry.line) or '') .. '*')
     end
     vim.list_extend(lines, { '', '```cpp', entry.signature or entry.name, '```' })
+    if entry.uncertain then -- Under a condition that could not be read (__has_include...): maybe not the compiled one
+        vim.list_extend(lines, { '', '*Inside an #if whose value is unknown*' })
+    end
 
     local parsed = parse(entry.doc or '')
     local description = {}
