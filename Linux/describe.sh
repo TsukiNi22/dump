@@ -86,11 +86,13 @@ format() {
             ;;
         "Dotfile")
             title "Dotfile"
-            echo "Packages: neovim, vim, zsh, zoxide, fastfetch, chafa, sl, tmux, gcc, tree-sitter-cli"
+            echo "Packages: neovim, vim, zsh, zoxide, fastfetch, chafa, sl, tmux, gcc, tree-sitter-cli, clangd, nasm,"
+            echo "  shellcheck, npm, rust, cargo, rust-src"
             echo
             echo "  - Oh-My-Zsh (unattended), zsh as default shell"
             echo "  - ~/.zshrc (old one saved in ~/.zshrc.bak), 'dump' alias -> this repository"
             echo "  - ~/.config/nvim: lazy.nvim, rose-pine, treesitter, nvim-cmp, headers & protos"
+            echo "  - Language servers of nvim (C / C++, asm, JS / TS / React / Node, Rust, Python, Lua, shell, web, toml...)"
             echo "  - ~/.config/fastfetch: random picture at each launch (rdm_img.sh)"
             echo "  - ~/.tmux.conf + ~/.config/tmux/mode.sh (vi modes), ~/.config/git/ignore"
             ;;

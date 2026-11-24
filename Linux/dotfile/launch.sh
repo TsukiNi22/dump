@@ -15,9 +15,10 @@ OMZ_URL="https://raw.githubusercontent.com/ohmyzsh/ohmyzsh/master/tools/install.
 # =========================
 # tree-sitter-cli + gcc: build of the nvim-treesitter parsers, util-linux-user: chsh
 # clang-tools-extra (clangd), nasm, ShellCheck, npm: language servers of nvim and the checks they run
+# rust, cargo, rust-src: the Rust toolchain rust-analyzer works with (rust-src: the completion of std)
 install_packages vim-enhanced neovim git gcc tree-sitter-cli fastfetch chafa \
     zsh zoxide sl tmux curl util-linux-user wl-clipboard \
-    clang-tools-extra nasm ShellCheck npm || exit 1
+    clang-tools-extra nasm ShellCheck npm rust cargo rust-src || exit 1
 
 # fastfetch isn't in the old debian-like repositories (ex: ubuntu 24.04): official .deb of its releases
 if ! command -v fastfetch > /dev/null && [[ "$OS_FAMILY" == "deb" ]]; then
@@ -76,7 +77,8 @@ else
     skipped "Neovim c2dmp library (clang++ or libutils missing)"
 fi
 
-# Language servers of the user (asm, lua, python, bash, json, yaml, markdown, cmake): release binaries + npm
+# Language servers of the user (asm, lua, python, bash, json, yaml, markdown, cmake, js / ts / react / node, rust,
+# html, css, toml): release binaries + npm
 # (the configs of asm-lsp, NASM and GAS, are in nvim/asm-lsp)
 run_as_user chmod +x "$USER_HOME/.config/nvim/scripts/install-lsp.sh"
 if run_as_user "$USER_HOME/.config/nvim/scripts/install-lsp.sh" > /dev/null 2>&1; then
