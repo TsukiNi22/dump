@@ -1,14 +1,17 @@
 -- Index of the symbols (functions, types, variables, members, macros) of the current C / C++ buffer and of its
--- #include files, with their signature and the comment written above them (treesitter, no language server)
+-- #include files, with their signature and the comment written above them or at the end of their line (treesitter, no
+-- language server). Only the #if / #ifdef branches the compiler keeps are read (matching/preproc.lua)
 local project = require('matching.project')
+local preproc = require('matching.preproc')
+local doc = require('matching.doc')
 local M = {}
 
 local kinds_with_body = {
     class_specifier = true, struct_specifier = true, union_specifier = true, enum_specifier = true,
 }
-local containers = { -- Nodes that only hold declarations
-    translation_unit = true, declaration_list = true, linkage_specification = true,
-    preproc_ifdef = true, preproc_if = true, preproc_else = true, preproc_elif = true, template_declaration = true,
+local containers = { -- Nodes that only hold declarations (#if / #ifdef: walk_branch)
+    translation_unit = true, declaration_list = true, linkage_specification = true, preproc_else = true,
+    template_declaration = true,
 }
 local declarator_wrappers = {
     function_declarator = true, pointer_declarator = true, reference_declarator = true, array_declarator = true,
@@ -29,28 +32,64 @@ local function text_of(node, source) return vim.treesitter.get_node_text(node, s
 
 local function squash(text) return (text:gsub('%s+', ' '):gsub('^ ', ''):gsub(' $', '')) end
 
+-- Text of a comment without its markers, nor the lines written for a tool ('// xstyle: ignore-next ...', NOLINT...)
 local function clean_comment(text)
     local lines = {}
     for line in (text .. '\n'):gmatch('(.-)\n') do
         line = line:gsub('^%s*/%*+!?<?', ''):gsub('%*+/%s*$', ''):gsub('^%s*%*+ ?', ''):gsub('^%s*//[/!]?<? ?', '')
-        table.insert(lines, (line:gsub('%s+$', '')))
+        if not doc.is_directive(line) then table.insert(lines, (line:gsub('%s+$', ''))) end
     end
     return vim.trim(table.concat(lines, '\n'))
 end
 
--- The comments written right above a node
-local function doc_of(node, source)
+-- The comments written right above a node (a comment only made of tool lines is skipped, the one above it is kept)
+local function doc_above(node, source)
     local lines = {}
     local expected_row = node:start()
     local previous = node:prev_sibling()
     while previous and previous:type() == 'comment' do
         local start_row, _, end_row = previous:range()
         if end_row < expected_row - 1 then break end
-        table.insert(lines, 1, clean_comment(text_of(previous, source)))
+        local text = clean_comment(text_of(previous, source))
+        if text ~= '' then table.insert(lines, 1, text) end
         expected_row = start_row
         previous = previous:prev_sibling()
     end
     return table.concat(lines, '\n')
+end
+
+-- The comment at the end of the line of a node ('int _count; // Number of...', 'A = 1, // First...')
+local function doc_after(node, source)
+    local end_row = select(3, node:range())
+    local next = node:next_sibling()
+    while next and not next:named() and next:start() == end_row do next = next:next_sibling() end -- ',' ';'
+    if next and next:type() == 'comment' and next:start() == end_row then return clean_comment(text_of(next, source)) end
+    return ''
+end
+
+-- The comment of the line of the node describes it alone; above, it can be the label of a whole group ('/* tools */')
+local function doc_of(node, source)
+    local after = doc_after(node, source)
+    if after ~= '' then return after end
+    return doc_above(node, source)
+end
+
+-- '-1 // Error' -> '-1', 'Error' (the // comment of a #define is in its value for treesitter)
+local function split_value(text)
+    local quote = nil
+    local index = 1
+    while index <= #text do
+        local char = text:sub(index, index)
+        if quote then
+            if char == '\\' then index = index + 1 elseif char == quote then quote = nil end
+        elseif char == '"' or char == "'" then
+            quote = char
+        elseif text:sub(index, index + 1) == '//' or text:sub(index, index + 1) == '/*' then
+            return vim.trim(text:sub(1, index - 1)), clean_comment(text:sub(index))
+        end
+        index = index + 1
+    end
+    return vim.trim(text), ''
 end
 
 local function declarator_name(node, source)
@@ -90,18 +129,61 @@ end
 -- Parsing of a text
 --------------------------------------------------------------------------------
 local current_namespace = nil -- Innermost namespace being walked
+local current_defines = nil   -- Macros defined at this point of the file (preproc.scope)
+local current_uncertain = false -- Inside an #if whose value is unknown
 
 local function add(out, entry, node, source, doc_node)
     if not entry.name:match('^[%a_][%w_]*$') then return end -- Operators, specializations, destructors...
-    entry.doc = doc_of(doc_node or node, source)
+    if entry.doc == nil then entry.doc = doc_of(doc_node or node, source) end
     entry.ns = current_namespace
     entry.line = node:start() + 1
+    entry.uncertain = current_uncertain or nil
     table.insert(out, entry)
 end
 
 local walk
+local handle
 
-local function handle(node, source, out, owner, includes, doc_node)
+-- #if / #elif / #ifdef...: the body when the branch is compiled, else its #elif / #else (both when unknown)
+local function walk_branch(node, source, out, owner, includes)
+    local state = current_defines and preproc.branch_state(node, source, current_defines)
+    if current_defines == nil then state = nil end
+    local outer = current_uncertain
+    if state == nil then current_uncertain = true end
+    local alternative
+    for child, field in node:iter_children() do
+        if field == 'alternative' then
+            alternative = child
+        elseif state ~= false and child:named() and field ~= 'condition' and field ~= 'name' then
+            handle(child, source, out, owner, includes)
+        end
+    end
+    if alternative and state ~= true then handle(alternative, source, out, owner, includes) end
+    current_uncertain = outer
+end
+
+local function walk_define(node, source, out)
+    local name = node:field('name')[1]
+    if not name then return end
+    name = text_of(name, source)
+    local params = node:field('parameters')[1]
+    local value_node = node:field('value')[1]
+    local value, comment = split_value(value_node and text_of(value_node, source) or '')
+    value = squash(value:gsub('\\\n', ' '))
+    if comment == '' then -- A /* */ comment after the value is a node of its own
+        for child in node:iter_children() do
+            if child:type() == 'comment' then comment = clean_comment(text_of(child, source)) end
+        end
+    end
+    if current_defines then current_defines[name] = params and '' or value end -- Defined (the value of an object-like macro)
+    local label = '#define ' .. name .. (params and text_of(params, source) or '') .. (value ~= '' and (' ' .. value) or '')
+    if #label > 180 then label = label:sub(1, 177) .. '...' end
+    local entry = { name = name, kind = 'macro', signature = label, value = value, function_like = params ~= nil }
+    if comment ~= '' then entry.doc = comment end
+    add(out, entry, node, source)
+end
+
+handle = function(node, source, out, owner, includes, doc_node)
     local type = node:type()
 
     if type == 'function_definition' then
@@ -164,12 +246,17 @@ local function handle(node, source, out, owner, includes, doc_node)
         end
 
     elseif type == 'preproc_def' or type == 'preproc_function_def' then
-        local name = node:field('name')[1]
-        if name then
-            local params = node:field('parameters')[1]
-            local label = '#define ' .. text_of(name, source) .. (params and text_of(params, source) or '')
-            add(out, { name = text_of(name, source), kind = 'macro', signature = label }, node, source, doc_node)
+        walk_define(node, source, out)
+
+    elseif type == 'preproc_call' then -- #undef NAME: the #if below see it undefined
+        local directive = node:field('directive')[1]
+        local argument = node:field('argument')[1]
+        if current_defines and directive and argument and text_of(directive, source) == '#undef' then
+            current_defines[vim.trim(text_of(argument, source))] = false
         end
+
+    elseif type == 'preproc_if' or type == 'preproc_elif' or type == 'preproc_ifdef' or type == 'preproc_elifdef' then
+        walk_branch(node, source, out, owner, includes)
 
     elseif type == 'preproc_include' then
         local path = node:field('path')[1]
@@ -203,17 +290,27 @@ walk = function(node, source, out, owner, includes, doc_node)
     end
 end
 
--- text -> entries, includes
-local function parse(text, lang)
+-- text -> entries, includes (predefined: macros known before the first line, nil = every branch of the #if read)
+local function parse(text, lang, predefined)
     local ok, parser = pcall(vim.treesitter.get_string_parser, text, lang)
     if not ok then return {}, {} end
     local trees = parser:parse()
     if not trees or not trees[1] then return {}, {} end
 
     local out, includes = {}, {}
+    current_defines = predefined and preproc.scope(predefined) or nil
+    current_uncertain = false
     local walked, err = pcall(walk, trees[1]:root(), text, out, nil, includes)
     if not walked then M.last_error = err end
+    current_defines, current_uncertain = nil, false
     return out, includes
+end
+
+-- Macros of the compiler for a buffer (its language, its -std and -D of the compile database), and their key
+local function predefined_of(buf, lang)
+    local name = vim.api.nvim_buf_get_name(buf)
+    local flags = name ~= '' and project.options(name, {}, lang == 'cpp') or {}
+    return preproc.predefined(lang == 'cpp', flags)
 end
 
 --------------------------------------------------------------------------------
@@ -236,7 +333,14 @@ function M.include_dirs(open, buf)
     return dirs
 end
 
-local function resolve(include, buf)
+-- from: folder of the file that holds the #include ("...": looked for next to it first, like the compiler does; a
+-- header of libutils including "c++20.hpp" got the one of an older libutils installed in /usr/include otherwise)
+local function resolve(include, buf, from)
+    if include.open == '"' and from then
+        local path = from .. '/' .. include.path
+        local stat = vim.uv.fs_stat(path)
+        if stat and stat.type == 'file' then return vim.fs.normalize(path), stat, from:find('^/usr') ~= nil end
+    end
     for _, dir in ipairs(M.include_dirs(include.open, buf)) do
         local path = dir .. '/' .. include.path
         local stat = vim.uv.fs_stat(path)
@@ -250,17 +354,19 @@ local function resolve(include, buf)
     end
 end
 
-local function file_entries(path, stat, lang)
-    local cached = file_cache[path]
+-- A header is read once per set of predefined macros (C and C++ keep different branches of a shared .h)
+local function file_entries(path, stat, lang, predefined, key)
+    local cache_key = path .. '\0' .. (key or '')
+    local cached = file_cache[cache_key]
     if cached and cached.mtime == stat.mtime.sec then return cached end
     local file = io.open(path, 'r')
     if not file then return { entries = {}, includes = {}, mtime = 0 } end
     local text = file:read('*a')
     file:close()
-    local entries, includes = parse(text, lang)
+    local entries, includes = parse(text, lang, predefined)
     for _, entry in ipairs(entries) do entry.file = path end
     cached = { mtime = stat.mtime.sec, entries = entries, includes = includes }
-    file_cache[path] = cached
+    file_cache[cache_key] = cached
     return cached
 end
 
@@ -289,7 +395,8 @@ end
 local function rebuild(buf, lang)
     local tick = vim.api.nvim_buf_get_changedtick(buf)
     local text = table.concat(vim.api.nvim_buf_get_lines(buf, 0, -1, false), '\n')
-    local entries, includes = parse(text, lang)
+    local predefined, key = predefined_of(buf, lang)
+    local entries, includes = parse(text, lang, predefined)
     local name = vim.api.nvim_buf_get_name(buf)
     for _, entry in ipairs(entries) do entry.file = name end
 
@@ -311,24 +418,25 @@ local function rebuild(buf, lang)
     local slice_start = vim.uv.hrtime()
     local function follow_includes()
         local visited, files = { [name] = true }, 0
-        local function follow(list, depth)
+        local function follow(list, depth, from)
             for _, include in ipairs(list) do
-                local path, stat, system = resolve(include, buf)
+                local path, stat, system = resolve(include, buf, from)
                 -- System headers: one level, small, and without their private names (_M_...)
                 if path and stat and not visited[path] and stat.size < max_file_size and files < 40
                     and (not system or depth == 1) then
                     visited[path] = true
                     files = files + 1
-                    local file = file_entries(path, stat, lang)
+                    local file = file_entries(path, stat, lang, predefined, key)
                     for _, entry in ipairs(file.entries) do
                         if not (system and entry.name:sub(1, 1) == '_') then table.insert(extra, entry) end
                     end
                     if vim.uv.hrtime() - slice_start > 6e6 then coroutine.yield() end -- 6 ms at a time
-                    if depth < 3 then follow(file.includes, depth + 1) end
+                    -- 4 levels: a dispatch header (Attribute.hpp -> c++.hpp -> c++20.hpp) takes 2 of them
+                    if depth < 4 then follow(file.includes, depth + 1, vim.fs.dirname(path)) end
                 end
             end
         end
-        follow(includes, 1)
+        follow(includes, 1, name ~= '' and vim.fs.dirname(name) or nil)
     end
 
     local worker = coroutine.create(follow_includes)
@@ -376,14 +484,14 @@ vim.api.nvim_create_autocmd('BufEnter', {
     callback = function(args) M.refresh(args.buf) end,
 })
 
--- Entry by name (functions, types, macros...) for the help under the mouse
+-- Entry by name (functions, types, macros...) for the help under the mouse: a compiled one before one under an unknown
+-- #if, one with a comment before one without (the declaration of the header for a function of the .cpp), else the first
+local function rank(entry) return (entry.uncertain and 0 or 2) + (entry.doc ~= '' and 1 or 0) end
+
 function M.lookup(buf, name)
     local best
     for _, entry in ipairs(M.entries(buf)) do
-        if entry.name == name then
-            if entry.doc ~= '' and (not best or best.doc == '') then best = entry end
-            best = best or entry
-        end
+        if entry.name == name and (not best or rank(entry) > rank(best)) then best = entry end
     end
     return best
 end
