@@ -496,4 +496,39 @@ function M.lookup(buf, name)
     return best
 end
 
+-- Macros whose value only decorates a declaration or a statement ('_hot' -> [[gnu::hot]], '_unused' -> '',
+-- '_thread_local' -> thread_local): the parse of treesitter breaks on them (it does not expand macros), the quick syntax
+-- check blanks them out first. The attribute macros of libutils are known even before its headers are read
+local decoration_words = {
+    thread_local = true, _Thread_local = true, __thread = true, inline = true, __inline = true, __inline__ = true,
+    static = true, constexpr = true, consteval = true, constinit = true, restrict = true, __restrict = true,
+    __restrict__ = true, volatile = true, explicit = true, virtual = true, extern = true, _Noreturn = true,
+    __extension__ = true, noexcept = true,
+}
+local known_attributes = {
+    '_alignas', '_alloc_size', '_alloc_size_mul', '_assume', '_cold', '_ctor', '_deprecated', '_dtor', '_fallthrough',
+    '_hidden', '_hot', '_legacy', '_likely', '_migration', '_noaddress', '_nodiscard', '_noinline', '_nonnull',
+    '_noreturn', '_packed', '_read_only', '_thread_local', '_unlikely', '_unused', '_write_only',
+}
+
+local function is_decoration(value)
+    value = value:gsub('%[%b[]%]', ' '):gsub('__attribute__%s*%b()', ' '):gsub('__declspec%s*%b()', ' ')
+        :gsub('_?[Aa]lignas%s*%b()', ' '):gsub('noexcept%s*%b()', ' ')
+    for word in value:gmatch('%S+') do
+        if not decoration_words[word] then return false end
+    end
+    return true
+end
+
+function M.attribute_macros(buf)
+    local names = {}
+    for _, name in ipairs(known_attributes) do names[name] = true end
+    for _, entry in ipairs(buffer_cache[buf] and buffer_cache[buf].all or {}) do
+        if entry.kind == 'macro' and entry.value and not entry.name:match('_H$') and is_decoration(entry.value) then
+            names[entry.name] = true
+        end
+    end
+    return names
+end
+
 return M

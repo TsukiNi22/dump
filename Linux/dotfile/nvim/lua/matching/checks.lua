@@ -1,6 +1,7 @@
--- Warnings and errors without any language server (toggled by Ctrl+D)
---   C / C++ : clang -fsyntax-only on the buffer (errors, warnings, #warning, #error, missing includes...)
---   others  : syntax errors found by treesitter
+-- Warnings and errors (toggled by Ctrl+D)
+--   a language server on the buffer (clangd, ts_ls, rust-analyzer...): its own diagnostics, nothing is added here
+--   C / C++ without clangd: clang -fsyntax-only on the buffer (errors, warnings, #warning, #error, missing includes...)
+--   others without a server: syntax errors found by treesitter
 local project = require('matching.project')
 local M = {}
 
@@ -202,6 +203,7 @@ function M.prewarm(buf)
         local sources = package.loaded['matching.sources']
         if sources then sources.prewarm(buf) end
     end)
+    if #vim.lsp.get_clients({ bufnr = buf }) > 0 then return end -- clangd checks it: no clang run, no precompiled header
     local plan = plan_of(buf, filetype)
     if plan.includes > 0 then build_pch(plan) end
 end
@@ -209,9 +211,45 @@ end
 --------------------------------------------------------------------------------
 -- Other languages: syntax errors (treesitter)
 --------------------------------------------------------------------------------
+-- 'word' -> spaces of the same width, with its (...) when it has some
+local function blank_names(line, names)
+    local parts, position = {}, 1
+    while true do
+        local start, finish = line:find('[%a_][%w_]*', position)
+        if not start then break end
+        if names[line:sub(start, finish)] then
+            local arguments = line:match('^%s*%b()', finish + 1)
+            if arguments then finish = finish + #arguments end
+            table.insert(parts, line:sub(position, start - 1) .. string.rep(' ', finish - start + 1))
+        else
+            table.insert(parts, line:sub(position, finish))
+        end
+        position = finish + 1
+    end
+    table.insert(parts, line:sub(position))
+    return table.concat(parts)
+end
+
+-- C / C++: treesitter does not expand the macros, '_hot _nodiscard static int f()' or 'if (x) _unlikely {' were read as
+-- syntax errors. The attribute macros are blanked out (same columns) and that text is parsed instead of the buffer
+local function c_parser(buf, lang)
+    local names = require('matching.index').attribute_macros(buf)
+    local lines = vim.api.nvim_buf_get_lines(buf, 0, -1, false)
+    for row, line in ipairs(lines) do
+        if not line:match('^%s*#') then lines[row] = blank_names(line, names) end -- Not the #ifndef / #define lines
+    end
+    return pcall(vim.treesitter.get_string_parser, table.concat(lines, '\n'), lang)
+end
+
 local function run_syntax(buf, target)
     local diagnostics = {}
-    local ok, parser = pcall(vim.treesitter.get_parser, buf)
+    local filetype = vim.bo[buf].filetype
+    local ok, parser
+    if filetype == 'c' or filetype == 'cpp' then
+        ok, parser = c_parser(buf, filetype)
+    else
+        ok, parser = pcall(vim.treesitter.get_parser, buf)
+    end
     local trees = ok and parser and parser:parse()
     if trees and trees[1] then
         local stack = { trees[1]:root() }
@@ -238,13 +276,23 @@ local function clang_available(filetype)
     return (filetype == 'c' or filetype == 'cpp') and vim.fn.executable(filetype == 'c' and 'clang' or 'clang++') == 1
 end
 
-local function checkable(buf)
-    return M.enabled and vim.api.nvim_buf_is_valid(buf) and vim.bo[buf].buftype == '' and vim.api.nvim_buf_get_name(buf) ~= ''
+-- A language server checks the buffer (clangd, ts_ls, rust-analyzer, pyright...): its diagnostics are the reference,
+-- the checks of this file would only repeat them (or contradict them: a treesitter that does not know the macros)
+local function server_checks(buf)
+    return #vim.lsp.get_clients({ bufnr = buf }) > 0
 end
 
--- Syntax errors at once (treesitter, a few milliseconds) while clang is still working
+local function checkable(buf)
+    return M.enabled and vim.api.nvim_buf_is_valid(buf) and vim.bo[buf].buftype == '' and vim.api.nvim_buf_get_name(buf) ~= ''
+        and not server_checks(buf)
+end
+
+-- Syntax errors at once (treesitter, a few milliseconds) while clang is still working. Only when clang will run: with
+-- an unchanged buffer its check is skipped, and nothing would replace these quick results
 function M.quick(buf)
-    if checkable(buf) and clang_available(vim.bo[buf].filetype) then run_syntax(buf, fast_namespace) end
+    if checkable(buf) and clang_available(vim.bo[buf].filetype) and checked[buf] ~= vim.api.nvim_buf_get_changedtick(buf) then
+        run_syntax(buf, fast_namespace)
+    end
 end
 
 function M.run(buf, force)
@@ -331,6 +379,25 @@ function M.setup()
             -- Back to a file (Ctrl+E, Ctrl+T, :e...): checked again even when it did not change, its headers may have
             if args.event == 'BufEnter' then checked[args.buf] = nil end
             schedule(args.buf)
+        end,
+    })
+    -- A server starts checking the buffer: what this file found steps aside. It stops (crash, :LspStop): checked here again
+    vim.api.nvim_create_autocmd('LspAttach', {
+        group = group,
+        callback = function(args)
+            vim.diagnostic.reset(namespace, args.buf)
+            vim.diagnostic.reset(fast_namespace, args.buf)
+        end,
+    })
+    vim.api.nvim_create_autocmd('LspDetach', {
+        group = group,
+        callback = function(args)
+            vim.defer_fn(function() -- After the client left the list of the buffer
+                if vim.api.nvim_buf_is_valid(args.buf) then
+                    checked[args.buf] = nil
+                    M.run(args.buf, true)
+                end
+            end, 100)
         end,
     })
     vim.api.nvim_create_autocmd({ 'BufReadPost', 'BufNewFile' }, { -- The precompiled header of the includes, in advance
