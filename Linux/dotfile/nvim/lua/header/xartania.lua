@@ -159,6 +159,12 @@ local function AsmCommentMark(ext)
     return nil
 end
 
+-- Languages with the /* */ comments of C: the same header as a C file
+local block_comment_exts = {
+    js = true, jsx = true, mjs = true, cjs = true, ts = true, tsx = true, mts = true, cts = true,
+    rs = true, css = true, scss = true, less = true, go = true, java = true, kt = true, cs = true,
+}
+
 local function InsertHeader()
     local filename = vim.fn.expand("%:t")
     local ext = vim.fn.expand("%:e")
@@ -167,7 +173,7 @@ local function InsertHeader()
         InsertHeaderC15()
     elseif ext == "py" then
         InsertHeaderPy()
-    elseif ext == "c" or ext == "h" then
+    elseif ext == "c" or ext == "h" or block_comment_exts[ext] then
         InsertHeaderC()
     elseif ext == "cpp" or ext == "hpp" then
         InsertHeaderCPP()

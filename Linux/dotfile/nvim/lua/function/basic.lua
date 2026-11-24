@@ -113,10 +113,50 @@ local function InsertProtoHPP()
     vim.api.nvim_buf_set_lines(0, row, row, false, proto)
 end
 
+local function InsertLines(proto)
+    local row = vim.api.nvim_win_get_cursor(0)[1]
+    vim.api.nvim_buf_set_lines(0, row, row, false, proto)
+end
+
+-- JavaScript / TypeScript (the types written for TypeScript), React components for .jsx / .tsx
+local function InsertProtoJS(ext)
+    local typed = ext == "ts" or ext == "tsx" or ext == "mts" or ext == "cts"
+    if ext == "jsx" or ext == "tsx" then
+        local name = vim.fn.expand("%:t:r"):gsub("^%l", string.upper)
+        InsertLines({
+            "export function " .. name .. "(" .. (typed and "{ children }: { children?: React.ReactNode }" or "{ children }") .. ") {",
+            "    return (",
+            "        <div>{children}</div>",
+            "    );",
+            "}",
+        })
+        return
+    end
+    InsertLines({
+        "export function " .. (typed and "(): void {" or "() {"),
+        "    /* Nothing */",
+        "}",
+    })
+end
+
+local function InsertProtoRust()
+    InsertLines({
+        "pub fn () -> Result<(), Box<dyn std::error::Error>> {",
+        "    Ok(())",
+        "}",
+    })
+end
+
+local js_exts = { js = true, jsx = true, mjs = true, cjs = true, ts = true, tsx = true, mts = true, cts = true }
+
 local function InsertProto()
     local ext = vim.fn.expand("%:e")
 
-    if ext == "py" then
+    if js_exts[ext] then
+        InsertProtoJS(ext)
+    elseif ext == "rs" then
+        InsertProtoRust()
+    elseif ext == "py" then
         InsertProtoPy()
     elseif ext == "c" then
         InsertProtoC()

@@ -159,7 +159,10 @@ return {
     {
         'neovim/nvim-lspconfig', -- Required for LSP
         -- Only when such a file is opened
-        ft = { 'c', 'cpp', 'lua', 'asm', 'nasm', 'python', 'sh', 'bash', 'json', 'jsonc', 'yaml', 'markdown', 'cmake' },
+        ft = {
+            'c', 'cpp', 'lua', 'asm', 'nasm', 'python', 'sh', 'bash', 'json', 'jsonc', 'yaml', 'markdown', 'cmake',
+            'javascript', 'javascriptreact', 'typescript', 'typescriptreact', 'rust', 'html', 'css', 'scss', 'less', 'toml',
+        },
         config = function()
             local capabilities = require('cmp_nvim_lsp').default_capabilities()
 
@@ -175,6 +178,13 @@ return {
                 yamlls = 'yaml-language-server',
                 marksman = 'marksman',
                 neocmake = 'neocmakelsp',
+                tsgo = 'tsc',                               -- JavaScript / TypeScript / React / Node: TypeScript 7 (native)
+                ts_ls = 'typescript-language-server',       -- The same for a project that pins TypeScript 6 or older
+                eslint = 'vscode-eslint-language-server',   -- Only in a project with an eslint config
+                rust_analyzer = 'rust-analyzer',
+                html = 'vscode-html-language-server',
+                cssls = 'vscode-css-language-server',
+                taplo = 'taplo',                            -- TOML (Cargo.toml...)
             }
 
             -- asm-lsp: one server per syntax, each with its global config (asm-lsp/<syntax>/asm-lsp/.asm-lsp.toml of
@@ -211,6 +221,69 @@ return {
             -- Python: the usual checks only (the strict mode flags every untyped value)
             vim.lsp.config('pyright', {
                 settings = { python = { analysis = { typeCheckingMode = 'basic' } } },
+            })
+            -- JavaScript / TypeScript / React / Node: TypeScript 7 has its own server (`tsc --lsp`, native) and no more
+            -- tsserver.js, the only thing ts_ls can drive ("Could not find a valid TypeScript installation"). A project with
+            -- TypeScript 6 or older in its node_modules (or such a global one) gets ts_ls, any other one the native server
+            -- The suggestions ("may be converted to an async function"...) are not shown as diagnostics, only the errors /
+            -- warnings
+            local without_hints = {
+                ['textDocument/publishDiagnostics'] = function(err, result, ctx)
+                    if result and result.diagnostics then -- Severity 4: hint
+                        result.diagnostics = vim.tbl_filter(function(item) return item.severity ~= 4 end, result.diagnostics)
+                    end
+                    return vim.lsp.diagnostic.on_publish_diagnostics(err, result, ctx)
+                end,
+            }
+            local function typescript_of(dir) -- { native } of the typescript package in dir, nil when there is none
+                if not dir or not vim.uv.fs_stat(dir .. '/package.json') then return nil end
+                return { native = vim.uv.fs_stat(dir .. '/lib/tsserver.js') == nil, dir = dir }
+            end
+            local global_tsc = vim.uv.fs_realpath(vim.fn.exepath('tsc'))
+            local global_typescript = global_tsc and typescript_of((global_tsc:gsub('/bin/tsc$', '')))
+            local function project_typescript(root) return root and typescript_of(root .. '/node_modules/typescript') end
+            local function wants_native(root)
+                local found = project_typescript(root) or global_typescript
+                return found ~= nil and found.native
+            end
+
+            local ts_ls_root = vim.lsp.config.ts_ls.root_dir
+            vim.lsp.config('ts_ls', {
+                init_options = {
+                    hostInfo = 'neovim',
+                    preferences = { includeCompletionsForModuleExports = true, importModuleSpecifierPreference = 'shortest' },
+                },
+                settings = { completions = { completeFunctionCalls = true } },
+                handlers = without_hints,
+                root_dir = function(bufnr, on_dir)
+                    ts_ls_root(bufnr, function(root)
+                        if not wants_native(root) then on_dir(root) end
+                    end)
+                end,
+            })
+            local tsgo_root = vim.lsp.config.tsgo.root_dir
+            vim.lsp.config('tsgo', {
+                cmd = function(dispatchers, config)
+                    local local_tsc = config.root_dir and (config.root_dir .. '/node_modules/.bin/tsc')
+                    local program = (project_typescript(config.root_dir) and vim.fn.executable(local_tsc) == 1) and local_tsc or 'tsc'
+                    return vim.lsp.rpc.start({ program, '--lsp', '--stdio' }, dispatchers)
+                end,
+                handlers = without_hints,
+                root_dir = function(bufnr, on_dir)
+                    tsgo_root(bufnr, function(root)
+                        if wants_native(root) then on_dir(root) end
+                    end)
+                end,
+            })
+            -- Rust: the checks of clippy when it is installed (cargo check else), every feature of the crate known
+            vim.lsp.config('rust_analyzer', {
+                settings = {
+                    ['rust-analyzer'] = {
+                        check = { command = vim.fn.executable('cargo-clippy') == 1 and 'clippy' or 'check' },
+                        cargo = { allFeatures = true },
+                        procMacro = { enable = true },
+                    },
+                },
             })
 
             -- clangd marks the code of the #if / #else branches that are not compiled as a 'comment' token: the whole

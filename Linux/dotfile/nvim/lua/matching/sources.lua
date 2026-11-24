@@ -76,6 +76,9 @@ local function typed_word(context)
     if filetype == 'css' or filetype == 'scss' or filetype == 'less' or filetype == 'html' then -- font-size, data-id
         return context.cursor_before_line:match('[%w_%-]*$') or ''
     end
+    if filetype:match('^javascript') or filetype:match('^typescript') then -- $el, $store
+        return context.cursor_before_line:match('[%w_$]*$') or ''
+    end
     return context.cursor_before_line:match('[%w_]*$') or ''
 end
 
@@ -143,12 +146,25 @@ local lists = {
 }
 lists.rust = [[as async await break const continue crate dyn else enum extern false fn for if impl in let loop match mod move
     mut pub ref return self Self static struct super trait true type unsafe use where while Option Some None Result Ok Err
-    Vec String Box Rc Arc println vec format]]
+    Vec String Box Rc Arc RefCell Cell Mutex RwLock HashMap HashSet BTreeMap VecDeque Cow PhantomData Default Clone Copy
+    Debug Display PartialEq Eq PartialOrd Ord Hash Iterator IntoIterator From Into TryFrom AsRef Drop Send Sync Sized
+    derive cfg test println eprintln print vec format write writeln assert assert_eq assert_ne debug_assert panic todo
+    unimplemented unreachable matches macro_rules dbg unwrap expect unwrap_or unwrap_or_else unwrap_or_default iter
+    into_iter collect map filter fold enumerate clone to_string to_owned as_str len is_empty push pop insert remove
+    contains get std io fs env thread sync collections]]
 lists.javascript = [[async await break case catch class const continue default delete do else export extends false finally for
     from function if import in instanceof let new null of return static super switch this throw true try typeof undefined var
-    void while yield console document window Promise Array Object JSON Math Map Set]]
+    void while yield console document window Promise Array Object JSON Math Map Set WeakMap Symbol Error TypeError Date
+    RegExp Number String Boolean BigInt globalThis setTimeout setInterval clearTimeout clearInterval queueMicrotask
+    structuredClone fetch Response Request URL URLSearchParams AbortController localStorage sessionStorage
+    addEventListener removeEventListener querySelector querySelectorAll getElementById createElement
+    require module exports process Buffer __dirname __filename]]
 lists.typescript = lists.javascript .. [[ interface type enum implements namespace declare readonly private protected public abstract
-    keyof infer unknown never any string number boolean Record Partial Pick Omit]]
+    keyof infer unknown never any string number boolean Record Partial Required Readonly Pick Omit Exclude Extract
+    NonNullable ReturnType Parameters Awaited satisfies as is asserts override]]
+local react_words = [[ React useState useEffect useRef useMemo useCallback useContext useReducer useLayoutEffect useId
+    useTransition useDeferredValue createContext forwardRef memo lazy Suspense Fragment StrictMode createRoot props
+    children className htmlFor onClick onChange onSubmit onInput onKeyDown style key ref]]
 lists.html = [[div span p a img ul ol li table tr td th form input button label select option textarea h1 h2 h3 h4 header footer
     main nav section article aside script style link meta title head body html class id href src alt type name value]]
 lists.css = [[display position flex grid margin padding border background color font-size font-family font-weight width height
@@ -172,8 +188,9 @@ lists.asm = [[mov add sub mul imul div idiv inc dec neg cmp test jmp je jne jg j
     section global extern db dw dd dq equ resb resw resd resq times byte word dword qword]]
 lists.nasm = lists.asm
 lists.scss = lists.css
-lists.javascriptreact = lists.javascript
-lists.typescriptreact = lists.typescript
+lists.less = lists.css
+lists.javascriptreact = lists.javascript .. react_words
+lists.typescriptreact = lists.typescript .. react_words .. [[ ReactNode FC PropsWithChildren ChangeEvent FormEvent MouseEvent]]
 lists.bash = lists.sh
 lists.zsh = lists.sh
 
@@ -319,7 +336,11 @@ end
 --------------------------------------------------------------------------------
 -- Symbols: C / C++ -> index of the file and of its includes, the other languages -> identifiers (treesitter)
 --------------------------------------------------------------------------------
-local identifiers = { identifier = true, type_identifier = true, field_identifier = true, namespace_identifier = true }
+local identifiers = {
+    identifier = true, type_identifier = true, field_identifier = true, namespace_identifier = true,
+    property_identifier = true, shorthand_property_identifier = true, shorthand_property_identifier_pattern = true,
+    private_property_identifier = true, statement_identifier = true,
+}
 local generic_cache = {}
 
 local function generic_symbols(buf)
