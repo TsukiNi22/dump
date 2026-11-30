@@ -335,9 +335,40 @@ alias docker-compose-reup='docker-compose down -v && docker-compose up --build'
 alias update='\sudo dnf update -y'
 alias dnfi='\sudo dnf install'
 alias dnfr='\sudo dnf remove'
+alias dnf_refresh='\sudo dnf upgrade --refresh'
 alias pw='upower -i $(upower -e | grep battery) | grep "percentage" | awk "{print \$2}"'   # battery percentage
 alias lum='\sudo vim /sys/class/backlight/intel_backlight/brightness'
 alias ulimit_reset='ulimit -s 8192'
+
+# laptop lid: lid_on = closing it suspends (logind default), lid_off = it only turns the screen off (until lid_on or a reboot)
+# lid_off runs the lid-off user unit: a logind inhibitor of the lid switch + _lid_watch
+_lid_watch() {   # screen off while the lid is closed, on again when it opens (logs: journalctl --user -u lid-off)
+    local line locked
+    local -a screen=(org.gnome.Mutter.DisplayConfig /org/gnome/Mutter/DisplayConfig org.gnome.Mutter.DisplayConfig PowerSaveMode i)
+    local -a session=(org.freedesktop.login1 /org/freedesktop/login1/session/auto org.freedesktop.login1.Session)
+    gdbus monitor --system --dest org.freedesktop.UPower --object-path /org/freedesktop/UPower | while read -r line; do
+        case $line in
+            (*"'LidIsClosed': <true>"*)
+                locked=$(busctl get-property $session LockedHint)
+                busctl --user set-property $screen 3
+                echo "lid closed: screen off (locked before: $locked)" ;;
+            (*"'LidIsClosed': <false>"*)
+                busctl --user set-property $screen 0
+                # GNOME locks the session on a lid close when an app blocks suspend: undo that lock, never an older one
+                sleep 1
+                if [[ $locked == "b false" && $(busctl get-property $session LockedHint) == "b true" ]]; then
+                    busctl call $session Unlock && echo "lid opened: screen on, lock of the lid close removed"
+                else
+                    echo "lid opened: screen on"
+                fi ;;
+        esac
+    done
+}
+alias lid_on='systemctl --user stop lid-off.service 2> /dev/null; echo "lid_on: closing the lid suspends"'
+alias lid_off='systemctl --user is-active --quiet lid-off.service || systemd-run --user --quiet --collect --expand-environment=no \
+    --unit=lid-off --description="lid_off: closing the lid only turns the screen off" \
+    systemd-inhibit --what=handle-lid-switch --mode=block --who=lid_off --why="Closing the lid only turns the screen off (lid_on to undo)" \
+    zsh -fc "$(functions _lid_watch); _lid_watch" && echo "lid_off: closing the lid only turns the screen off (lid_on to undo)"'
 
 
 # ===== School =====
