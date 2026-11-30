@@ -91,9 +91,9 @@ Git user config, `~/delivery` & `~/personal_delivery`, `~/.ssh/git` key, then cl
 | Other links (one per line) | Chosen folder (default: `~/personal_delivery`) |
 
 > [!CAUTION]
-> The Pam Usb setup requires a main usb key (password AND one of the main usbs) in the auth stack: a marked block at the start of
-> `/etc/pam.d/system-auth` (+ `password-auth` on fedora-like, rebuilt by `authselect` first) or a `pam-auth-update`
-> profile on debian-like. It is only enabled when `pam_usb.so` is installed with all its libraries.
+> The Pam Usb setup requires a main usb key (password AND one of the main usbs) in the auth stack, the password asked
+> first then the key checked: marked blocks in `/etc/pam.d/system-auth` (+ `password-auth` on fedora-like, rebuilt by
+> `authselect` first) or a `pam-auth-update` profile on debian-like. It is only enabled when `pam_usb.so` is installed with all its libraries.
 
 ### Wayland
 [Hyprland](https://hypr.land) and the configs of the [wayland-desktop](https://github.com/TsukiNi22/wayland-desktop)
