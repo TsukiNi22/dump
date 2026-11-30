@@ -13,7 +13,8 @@ CANCEL_USBS="${2:-}"
 PAM_USB_REPO="https://github.com/mcdope/pam_usb.git"
 PAM_BLOCK_START="# >>> dump_script pam_usb >>>"
 PAM_BLOCK_END="# <<< dump_script pam_usb <<<"
-PAM_LINE="auth        required                                     pam_usb.so"
+PAM_LINE_REQUIRED="auth        required                                     pam_usb.so"
+PAM_LINE_SUFFICIENT="auth        sufficient                                   pam_usb.so"
 DEB_PROFILE="/usr/share/pam-configs/dump-pam-usb" # Own debian profile (the one of pam_usb makes the usb sufficient alone)
 DEB_PAM_USB_PROFILE="/usr/share/pam-configs/libpam-usb"
 
@@ -52,7 +53,7 @@ authselect_reset() {
     ok "Pam files rebuilt by authselect ($profile)"
 }
 
-# Remove pam_usb from the auth stack
+# Remove pam_usb from the auth stack (the lines of a block that were changed are put back: "#orig <line>")
 pam_disable() {
     local file
 
@@ -67,13 +68,18 @@ pam_disable() {
     authselect_reset
     for file in $(pam_files); do
         if [[ -f "$file" ]]; then
-            sed -i "/^$PAM_BLOCK_START\$/,/^$PAM_BLOCK_END\$/d" "$file"
+            awk -v start="$PAM_BLOCK_START" -v end="$PAM_BLOCK_END" '
+                $0 == start { inside = 1; next }
+                $0 == end { inside = 0; next }
+                inside && /^#orig / { print substr($0, 7) }
+                !inside { print }
+            ' "$file" > "$file.dump_script" && cat "$file.dump_script" > "$file" && rm -f "$file.dump_script"
             ok "Pam usb removed from $file"
         fi
     done
 }
 
-# Require pam_usb in the auth stack (required: password AND usb key, a later sufficient module can't skip it)
+# Require pam_usb in the auth stack (password AND usb key, no module can skip the key)
 pam_enable() {
     local file
 
@@ -94,12 +100,33 @@ pam_enable() {
     fi
     pam_disable
     for file in $(pam_files); do
-        # Block before the first auth line
-        awk -v start="$PAM_BLOCK_START" -v line="$PAM_LINE" -v end="$PAM_BLOCK_END" '
-            !done && /^-?auth[[:space:]]/ { print start; print line; print end; done = 1 }
-            { print }
+        # Password first, the key after (asked before the key is checked: a key still waking up after a resume has
+        # the time to be seen, one prompt only)
+        # - "sufficient pam_unix" stack (fedora): pam_unix requisite then pam_usb sufficient, a fingerprint skips the
+        #   password only (never the key)
+        # - other stacks (arch): pam_usb required after the last auth line
+        awk -v start="$PAM_BLOCK_START" -v end="$PAM_BLOCK_END" \
+            -v usb_sufficient="$PAM_LINE_SUFFICIENT" -v usb_required="$PAM_LINE_REQUIRED" \
+            -v unix_mode="$(grep -qE '^auth[[:space:]]+sufficient[[:space:]]+pam_unix\.so' "$file" && echo 1)" '
+            function block(old, new1, new2) {
+                print start; print "#orig " old; print new1; if (new2 != "") print new2; print end
+            }
+            unix_mode && /^auth[[:space:]]+sufficient[[:space:]]+pam_fprintd\.so/ {
+                line = $0; sub(/sufficient/, "[success=1 default=ignore]", line); block($0, line, ""); next
+            }
+            unix_mode && /^auth[[:space:]]+sufficient[[:space:]]+pam_unix\.so/ {
+                line = $0; sub(/sufficient/, "requisite ", line); block($0, line, usb_sufficient); next
+            }
+            unix_mode { print; next }
+            { lines[++count] = $0; if (/^-?auth[[:space:]]/) last = count }
+            END {
+                for (i = 1; i <= count; i++) {
+                    print lines[i]
+                    if (i == last) { print start; print usb_required; print end }
+                }
+            }
         ' "$file" > "$file.dump_script" && cat "$file.dump_script" > "$file" && rm -f "$file.dump_script"
-        ok "Pam usb required in $file"
+        ok "Pam usb required in $file (password first, then the key)"
     done
 }
 
