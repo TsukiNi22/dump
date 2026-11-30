@@ -343,20 +343,24 @@ alias ulimit_reset='ulimit -s 8192'
 # laptop lid: lid_on = closing it suspends (logind default), lid_off = it only turns the screen off (until lid_on or a reboot)
 # lid_off runs the lid-off user unit: a logind inhibitor of the lid switch + _lid_watch
 _lid_watch() {   # screen off while the lid is closed, on again when it opens (logs: journalctl --user -u lid-off)
-    local line locked
+    local line locked suspends
     local -a screen=(org.gnome.Mutter.DisplayConfig /org/gnome/Mutter/DisplayConfig org.gnome.Mutter.DisplayConfig PowerSaveMode i)
     local -a session=(org.freedesktop.login1 /org/freedesktop/login1/session/auto org.freedesktop.login1.Session)
     gdbus monitor --system --dest org.freedesktop.UPower --object-path /org/freedesktop/UPower | while read -r line; do
         case $line in
             (*"'LidIsClosed': <true>"*)
                 locked=$(busctl get-property $session LockedHint)
+                suspends=$(< /sys/power/suspend_stats/success)
                 busctl --user set-property $screen 3
                 echo "lid closed: screen off (locked before: $locked)" ;;
             (*"'LidIsClosed': <false>"*)
                 busctl --user set-property $screen 0
-                # GNOME locks the session on a lid close when an app blocks suspend: undo that lock, never an older one
+                # GNOME locks the session on a lid close when an app blocks suspend: undo that lock only,
+                # never an older one nor the one of a suspend done while the lid was closed (power key, idle, battery)
                 sleep 1
-                if [[ $locked == "b false" && $(busctl get-property $session LockedHint) == "b true" ]]; then
+                if [[ $suspends != $(< /sys/power/suspend_stats/success) ]]; then
+                    echo "lid opened: screen on (suspended while closed: lock kept)"
+                elif [[ $locked == "b false" && $(busctl get-property $session LockedHint) == "b true" ]]; then
                     busctl call $session Unlock && echo "lid opened: screen on, lock of the lid close removed"
                 else
                     echo "lid opened: screen on"
@@ -364,8 +368,27 @@ _lid_watch() {   # screen off while the lid is closed, on again when it opens (l
         esac
     done
 }
-alias lid_on='systemctl --user stop lid-off.service 2> /dev/null; echo "lid_on: closing the lid suspends"'
-alias lid_off='systemctl --user is-active --quiet lid-off.service || systemd-run --user --quiet --collect --expand-environment=no \
+# logind ignores the lid for HoldoffTimeoutSec (30 s) after a resume: in what is left of it, suspend on a lid close ourselves
+_lid_holdoff() {   # (logs: journalctl --user -u lid-on-holdoff)
+    local line holdoff resumed left
+    holdoff=$(busctl get-property org.freedesktop.login1 /org/freedesktop/login1 org.freedesktop.login1.Manager HoldoffTimeoutUSec)
+    resumed=$(systemctl show --timestamp=unix -P InactiveEnterTimestamp systemd-suspend.service)
+    [[ $resumed == @* ]] || return 0
+    left=$(( ${resumed#@} + ${holdoff#t } / 1000000 - $(date +%s) - 1 ))   # 1 s kept so logind and us never both suspend
+    (( left > 0 )) || return 0
+    echo "lid ignored by logind for ${left} s more (just resumed): watching it"
+    timeout $left gdbus monitor --system --dest org.freedesktop.UPower --object-path /org/freedesktop/UPower | while read -r line; do
+        case $line in
+            (*"'LidIsClosed': <true>"*) echo "lid closed: suspend"; systemctl suspend; return 0 ;;
+        esac
+    done
+}
+alias lid_on='systemctl --user stop lid-off.service 2> /dev/null; systemctl --user is-active --quiet lid-on-holdoff.service \
+    || systemd-run --user --quiet --collect --expand-environment=no --unit=lid-on-holdoff \
+    --description="lid_on: suspend on a lid close while logind still ignores it after a resume" \
+    zsh -fc "$(functions _lid_holdoff); _lid_holdoff"; echo "lid_on: closing the lid suspends"'
+alias lid_off='systemctl --user stop lid-on-holdoff.service 2> /dev/null; systemctl --user is-active --quiet lid-off.service \
+    || systemd-run --user --quiet --collect --expand-environment=no \
     --unit=lid-off --description="lid_off: closing the lid only turns the screen off" \
     systemd-inhibit --what=handle-lid-switch --mode=block --who=lid_off --why="Closing the lid only turns the screen off (lid_on to undo)" \
     zsh -fc "$(functions _lid_watch); _lid_watch" && echo "lid_off: closing the lid only turns the screen off (lid_on to undo)"'
