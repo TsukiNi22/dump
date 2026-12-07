@@ -22,6 +22,9 @@
 #   --interrupt             ctrl-c: stop the running setup, or quit
 #   --toggle-log            ctrl-l: switch the preview between the end and the whole output
 #   --task <level> <n>      run the entry n of a menu (background)
+# The tasks are called by their name (task_of, run_logged) and cleanup by the EXIT trap: shellcheck doesn't see it
+# once the program ends with exit
+# shellcheck disable=SC2329
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -526,11 +529,11 @@ list_room() {
 
 # Print the entries of the current menu (one per line) with the state of each setup / action
 # While a task runs the list is locked: one line, the output is on the right (questions excepted)
+# Every line ends with a space: fzf clears a replaced line only up to the end of the old one, and on a terminal
+# drawing ⚙️ on 1 column (VTE) a line with it ends 1 column before where fzf thinks: the column left is that space
 menu_entries() {
     local pid=""
     local name=""
-# Every line ends with a space: fzf clears a replaced line only up to the end of the old one, and on a terminal
-# drawing ⚙️ on 1 column (VTE) a line with it ends 1 column before where fzf thinks: the column left is that space
     local level
     local item
     local id
@@ -1138,32 +1141,7 @@ usage() {
     echo "  <setup>    the menu opened on a setup: $ids (usb = keys, boot / plymouth = grub)"
 }
 
-START_MODE="ask"
-START_SETUP=""
-case "${1:-}" in
-    "") ;;
-    update) START_MODE="update" ;;
-    status) print_status; exit 0 ;;
-    help|-h|--help) usage; exit 0 ;;
-    *)
-        if ! START_SETUP=$(setup_alias "$1"); then
-            failed "Unknown setup '$1'"
-            usage
-            exit 1
-        fi
-        START_MODE="quiet"
-        ;;
-esac
-
-DUMP_STATE_DIR=$(mktemp -d)
-export DUMP_STATE_DIR
-USB_STATE_FILE="$DUMP_STATE_DIR/usb"
-RUNNING_FILE="$DUMP_STATE_DIR/running"
-MODE_FILE="$DUMP_STATE_DIR/mode"
-LEVEL_FILE="$DUMP_STATE_DIR/level"
-ARMED_FILE="$DUMP_STATE_DIR/armed"
-MAIN_POS_FILE="$DUMP_STATE_DIR/main_pos"
-EMOJI_PAD_FILE="$DUMP_STATE_DIR/emoji_pad"
+MENU_OPEN=false # fzf is open (on its alternate screen)
 
 # Columns of an emoji with a variation selector (⚙️) on this terminal: fzf counts 2, some terminals draw 1 (VTE).
 # Asked to the terminal (cursor position after it): on 1 column the icon gets one more space (EMOJI_PAD), the labels
@@ -1186,12 +1164,13 @@ measure_emoji() {
 }
 
 # Put the terminal back as it was: scroll region, cursor, echo / line mode, colors
-# (restore_terminal full: also leave the alternate screen of a killed fzf)
+# (restore_terminal full: also leave the alternate screen of an fzf still open)
 restore_terminal() {
     if [[ "${1:-}" == "full" ]]; then
         tput rmcup > /dev/tty 2> /dev/null || true
     fi
-    printf '\033[r\033[0m' > /dev/tty 2> /dev/null || true
+    # The reset of the scroll region moves the cursor to the top: saved before, put back after
+    printf '\0337\033[r\0338\033[0m' > /dev/tty 2> /dev/null || true
     tput cnorm > /dev/tty 2> /dev/null || true
     stty sane < /dev/tty 2> /dev/null || true
 }
@@ -1208,6 +1187,7 @@ kill_tree() {
 
 # Any exit (end, error, ctrl-c, kill, terminal closed): stop the running task (own process group from setsid),
 # the loading / fzf still running, remove the state and restore the terminal
+# (the alternate screen only when fzf was still open: leaving it moves the cursor back where fzf started)
 cleanup() {
     local pid
     local child
@@ -1221,51 +1201,90 @@ cleanup() {
         kill_tree "$child"
     done
     rm -rf "$DUMP_STATE_DIR"
-    restore_terminal full
-}
-trap cleanup EXIT
-# A signal goes through exit -> the EXIT trap runs once (130 = ctrl-c, 143 = kill, 129 = hangup)
-trap 'exit 130' INT
-trap 'exit 143' TERM
-trap 'exit 129' HUP
-echo "menu" > "$MODE_FILE"
-echo "main" > "$LEVEL_FILE"
-
-start_pos=1
-if [[ -n "$START_SETUP" ]]; then
-    index=$(main_index "$START_SETUP")
-    if [[ "$(main_kind "$START_SETUP")" == "menu" ]]; then
-        echo "$index" > "$MAIN_POS_FILE"
-        echo "$START_SETUP" > "$LEVEL_FILE"
+    if [[ "$MENU_OPEN" == true ]]; then
+        restore_terminal full
     else
-        start_pos=$((index + 1))
+        restore_terminal
     fi
-fi
-if [[ "$START_MODE" != "quiet" ]]; then
-    loading_screen "$START_MODE"
-elif ! menu_tools_ok; then
-    loading_screen tools
-fi
-measure_emoji
+}
 
-armed_q=$(printf '%q' "$ARMED_FILE")
-bash "$SELF" --entries | fzf --listen --no-sort --layout=reverse --height=100% --cycle --no-info --multi --ansi \
-    --with-shell "bash -c" \
-    --border rounded --border-label " 🔻 ${OS_ID^^}-DUMP 🔻 " --border-label-pos 0:bottom \
-    --header "$(bash "$SELF" --header)" --header-first \
-    --prompt "$(bash "$SELF" --prompt)" --pointer "👉" --marker "✔" \
-    --preview "bash $SELF_Q --preview {n}" \
-    --preview-window "right,55%,wrap-word,follow,border-rounded" --preview-wrap-sign "    " --preview-label " Details & output " \
-    --bind "start:pos($start_pos)" \
-    --bind "enter:transform(bash $SELF_Q --action {n} {+f} {q})" \
-    --bind "esc:transform(bash $SELF_Q --escape)" \
-    --bind "ctrl-c:transform(bash $SELF_Q --interrupt)" \
-    --bind "focus:transform([[ -f $armed_q ]] && bash $SELF_Q --focus {n} || true)" \
-    --bind "ctrl-l:execute-silent(bash $SELF_Q --toggle-log)+refresh-preview" \
-    --color "border:6,label:5:bold,preview-border:6,preview-label:6:bold,header:7,prompt:6,pointer:5,marker:5" \
-    --color "hl:5,hl+:5,fg+:15:bold,bg+:236" \
-    > /dev/null &
-# fzf reads its keys on /dev/tty: in the background + wait, a signal is handled at once
-wait "$!" || true
-clear
-echo "👋 Exiting..."
+# The program is one block ending with exit: bash has read all of it before it starts, so a dump.sh changed while
+# the menu is open (edit, git pull) can't make it go on in the new file at the place of the old one
+{
+    START_MODE="ask"
+    START_SETUP=""
+    start_pos=1
+    case "${1:-}" in
+        "") ;;
+        update) START_MODE="update" ;;
+        status) print_status; exit 0 ;;
+        help|-h|--help) usage; exit 0 ;;
+        *)
+            if ! START_SETUP=$(setup_alias "$1"); then
+                failed "Unknown setup '$1'"
+                usage
+                exit 1
+            fi
+            START_MODE="quiet"
+            ;;
+    esac
+
+    DUMP_STATE_DIR=$(mktemp -d)
+    export DUMP_STATE_DIR
+    USB_STATE_FILE="$DUMP_STATE_DIR/usb"
+    RUNNING_FILE="$DUMP_STATE_DIR/running"
+    MODE_FILE="$DUMP_STATE_DIR/mode"
+    LEVEL_FILE="$DUMP_STATE_DIR/level"
+    ARMED_FILE="$DUMP_STATE_DIR/armed"
+    MAIN_POS_FILE="$DUMP_STATE_DIR/main_pos"
+    EMOJI_PAD_FILE="$DUMP_STATE_DIR/emoji_pad"
+    trap cleanup EXIT
+    # A signal goes through exit -> the EXIT trap runs once (130 = ctrl-c, 143 = kill, 129 = hangup)
+    trap 'exit 130' INT
+    trap 'exit 143' TERM
+    trap 'exit 129' HUP
+    echo "menu" > "$MODE_FILE"
+    echo "main" > "$LEVEL_FILE"
+
+    if [[ -n "$START_SETUP" ]]; then
+        index=$(main_index "$START_SETUP")
+        if [[ "$(main_kind "$START_SETUP")" == "menu" ]]; then
+            echo "$index" > "$MAIN_POS_FILE"
+            echo "$START_SETUP" > "$LEVEL_FILE"
+        else
+            start_pos=$((index + 1))
+        fi
+    fi
+    if [[ "$START_MODE" != "quiet" ]]; then
+        loading_screen "$START_MODE"
+    elif ! menu_tools_ok; then
+        loading_screen tools
+    fi
+    measure_emoji
+
+    armed_q=$(printf '%q' "$ARMED_FILE")
+    MENU_OPEN=true
+    bash "$SELF" --entries | fzf --listen --no-sort --layout=reverse --height=100% --cycle --no-info --multi --ansi \
+        --with-shell "bash -c" \
+        --border rounded --border-label " 🔻 ${OS_ID^^}-DUMP 🔻 " --border-label-pos 0:bottom \
+        --header "$(bash "$SELF" --header)" --header-first \
+        --prompt "$(bash "$SELF" --prompt)" --pointer "👉" --marker "✔" \
+        --preview "bash $SELF_Q --preview {n}" \
+        --preview-window "right,55%,wrap-word,follow,border-rounded" --preview-wrap-sign "    " \
+        --preview-label " Details & output " \
+        --bind "start:pos($start_pos)" \
+        --bind "enter:transform(bash $SELF_Q --action {n} {+f} {q})" \
+        --bind "esc:transform(bash $SELF_Q --escape)" \
+        --bind "ctrl-c:transform(bash $SELF_Q --interrupt)" \
+        --bind "focus:transform([[ -f $armed_q ]] && bash $SELF_Q --focus {n} || true)" \
+        --bind "ctrl-l:execute-silent(bash $SELF_Q --toggle-log)+refresh-preview" \
+        --color "border:6,label:5:bold,preview-border:6,preview-label:6:bold,header:7,prompt:6,pointer:5,marker:5" \
+        --color "hl:5,hl+:5,fg+:15:bold,bg+:236" \
+        > /dev/null &
+    # fzf reads its keys on /dev/tty: in the background + wait, a signal is handled at once
+    wait "$!" || true
+    MENU_OPEN=false
+    clear
+    echo "👋 Exiting..."
+    exit
+}
