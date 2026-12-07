@@ -7,7 +7,7 @@
 #              wayland (usb = keys, boot / plymouth = grub)
 #
 # Everything happens in one fzf window: the main menu (📂 opens the sub-menu of a setup, ➜ option of the dump,
-# 🔧 runs: enter twice) and the sub-menus (their actions, 🔙 Back / esc: main menu). A setup runs in the background
+# ⚙️ runs: enter twice) and the sub-menus (their actions, ↩️ Back / esc: main menu). A setup runs in the background
 # (ctrl-c stops it), its output is shown live on the right and its questions are asked in the list of the window
 # (utils.sh ask_* -> fzf --listen API); after it the cursor is back on the entry that ran.
 # Internal modes called by fzf (state shared in $DUMP_STATE_DIR):
@@ -166,6 +166,9 @@ MODE_FILE="$DUMP_STATE_DIR/mode"       # menu | answer (a task waits for an answ
 LEVEL_FILE="$DUMP_STATE_DIR/level"     # main | <setup id> (its sub-menu is open)
 ARMED_FILE="$DUMP_STATE_DIR/armed"     # "<level> <index>": enter pressed once on a run entry
 MAIN_POS_FILE="$DUMP_STATE_DIR/main_pos" # Index of the main entry of the open sub-menu (Back goes back on it)
+EMOJI_PAD_FILE="$DUMP_STATE_DIR/emoji_pad" # Spaces after the ⚙️ / ↩️ icons (measure_emoji)
+EMOJI_PAD=$(cat "$EMOJI_PAD_FILE" 2> /dev/null || true)
+EMOJI_PAD="${EMOJI_PAD:- }"
 
 # State file: one key per line, "main:<vendor-id>:<device-id>" or "cancel:<vendor-id>:<device-id>"
 # Set MAIN_USBS and CANCEL_USBS ("<vendor-id>:<device-id>,...")
@@ -496,17 +499,28 @@ run_task() {
 # =========================
 # Menu
 # =========================
-# Icon of a kind of entry (📂 sub-menu, ➜ option, 🔧 runs, 🔙 back, 🚪 quit) + its spaces: 3 columns each
-# Only emojis 2 columns wide everywhere: never one with a variation selector (⚙️, ↩️: 2 columns for fzf but 1 for
-# VTE -> shifted lines, characters left behind), nor the same symbol without it (⚙: small grey text glyph)
+# Icon of a kind of entry (📂 sub-menu, ➜ option, ⚙️ runs, ↩️ back, 🚪 quit) + its spaces: 3 columns each on screen
+# (⚙️ / ↩️ have a variation selector: 2 columns for fzf, 1 or 2 for the terminal, EMOJI_PAD fills the rest)
 entry_icon() {
     case "$1" in
         menu) printf '%s' "📂 " ;;
         option) printf '%s' "${YELLOW}${BOLD}➜${RESET}  " ;;
-        run) printf '%s' "🔧 " ;;
-        back) printf '%s' "🔙 " ;;
+        run) printf '%s' "⚙️$EMOJI_PAD" ;;
+        back) printf '%s' "↩️$EMOJI_PAD" ;;
         quit) printf '%s' "🚪 " ;;
     esac
+}
+
+# Max width of a line of the list: 45% of the window (the preview takes 55%) minus the borders, the pointer and 2
+# free columns. No line reaches the edge: on a terminal drawing ⚙️ on 1 column its line ends 1 column before where
+# fzf thinks, a character drawn there by another line would stay
+list_room() {
+    local columns="${FZF_COLUMNS:-}"
+
+    if [[ -z "$columns" ]]; then
+        columns=$(stty size < /dev/tty 2> /dev/null | cut -d ' ' -f 2)
+    fi
+    echo $(((${columns:-100} - 2) * 45 / 100 - 6))
 }
 
 # Print the entries of the current menu (one per line) with the state of each setup / action
@@ -520,7 +534,9 @@ menu_entries() {
     local kind
     local label
     local state
+    local text
     local width=0
+    local state_room
     local -a items=()
 
     read -r pid _ _ name <<< "$(running_task)" || true
@@ -540,6 +556,8 @@ menu_entries() {
             width=${#label}
         fi
     done
+    # Room of a state: the line minus the icon, the label, the gap and the "● "
+    state_room=$(($(list_room) - 3 - width - 4))
     for item in "${items[@]}"; do
         IFS='|' read -r id kind label <<< "$item"
         state=""
@@ -547,6 +565,10 @@ menu_entries() {
             state=$(status_of "$id")
         elif [[ "$level" != "main" && "$kind" == "run" ]]; then
             state=$(sub_note "$level" "$id")
+        fi
+        text="${state#*|}"
+        if [[ "$state_room" -ge 8 && ${#text} -gt "$state_room" ]]; then
+            state="${state%%|*}|${text:0:$((state_room - 1))}…"
         fi
         if [[ -n "$state" ]]; then
             # Padded by characters: printf %-*s counts bytes
@@ -580,7 +602,7 @@ menu_header() {
 
     read -r pid _ <<< "$(running_task)" || true
     level=$(level)
-    echo "${GREY}📂 menu • ${YELLOW}➜${GREY} option • 🔧 runs (enter twice)${RESET}"
+    echo "${GREY}📂 menu • ${YELLOW}➜${GREY} option • ⚙️${EMOJI_PAD}runs (enter twice)${RESET}"
     if [[ -n "$pid" ]]; then
         echo "${GREY}ctrl-c stop the run • output on the right${RESET}"
         return 0
@@ -593,7 +615,7 @@ menu_header() {
     if [[ -f "$ARMED_FILE" ]]; then
         read -r armed_level armed_index < "$ARMED_FILE" || true
         label=$(entry_at "$armed_level" "$armed_index" | cut -d '|' -f 3)
-        echo "${YELLOW}${BOLD}🔧 Press enter again to run: $label${RESET} ${GREY}(move / esc: cancel)${RESET}"
+        echo "${YELLOW}${BOLD}⚙️${EMOJI_PAD}Enter again to run: $label${RESET} ${GREY}(move / esc: cancel)${RESET}"
     elif [[ -f "$DUMP_STATE_DIR/last" ]]; then
         last=$(cat "$DUMP_STATE_DIR/last")
         echo "Last: $(status_line "$DUMP_STATE_DIR/$last.status")"
@@ -1134,6 +1156,28 @@ MODE_FILE="$DUMP_STATE_DIR/mode"
 LEVEL_FILE="$DUMP_STATE_DIR/level"
 ARMED_FILE="$DUMP_STATE_DIR/armed"
 MAIN_POS_FILE="$DUMP_STATE_DIR/main_pos"
+EMOJI_PAD_FILE="$DUMP_STATE_DIR/emoji_pad"
+
+# Columns of an emoji with a variation selector (⚙️) on this terminal: fzf counts 2, some terminals draw 1 (VTE).
+# Asked to the terminal (cursor position after it): on 1 column the icons get one more space (EMOJI_PAD), the labels
+# stay aligned with the 📂 ones
+measure_emoji() {
+    local col=""
+
+    EMOJI_PAD=" "
+    if stty -echo -icanon < /dev/tty 2> /dev/null; then
+        # ESC[6n -> ESC[<row>;<col>R
+        printf '\r⚙️\033[6n' > /dev/tty
+        IFS='[;' read -r -s -d R -t 1 _ _ col < /dev/tty || true
+        printf '\r\033[K' > /dev/tty
+        stty sane < /dev/tty 2> /dev/null || true
+        if [[ "$col" == "2" ]]; then
+            EMOJI_PAD="  "
+        fi
+    fi
+    printf '%s' "$EMOJI_PAD" > "$EMOJI_PAD_FILE"
+}
+
 # Put the terminal back as it was: scroll region, cursor, echo / line mode, colors
 # (restore_terminal full: also leave the alternate screen of a killed fzf)
 restore_terminal() {
@@ -1195,6 +1239,7 @@ if [[ "$START_MODE" != "quiet" ]]; then
 elif ! menu_tools_ok; then
     loading_screen tools
 fi
+measure_emoji
 
 armed_q=$(printf '%q' "$ARMED_FILE")
 bash "$SELF" --entries | fzf --listen --no-sort --layout=reverse --height=100% --cycle --no-info --multi --ansi \

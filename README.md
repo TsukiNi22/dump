@@ -45,9 +45,9 @@ sudo make grub       # the menu opened on a setup: keys, pam, lock, intruder, do
 
 | Entry | Enter |
 | ----- | ----- |
-| 📂 menu | opens the sub-menu of the setup: its actions, `🔙 Back` / `esc` goes back to the main menu |
+| 📂 menu | opens the sub-menu of the setup: its actions, `↩️ Back` / `esc` goes back to the main menu |
 | ➜ option | changes a setting of the dump at once (`Usb Keys`) |
-| 🔧 runs | twice: the first one asks for the confirmation (moving or `esc` cancels it) |
+| ⚙️ runs | twice: the first one asks for the confirmation (moving or `esc` cancels it) |
 | 🚪 Quit | leaves the menu (`esc` / `ctrl-c` too when nothing runs) |
 
 > [!NOTE]
