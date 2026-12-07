@@ -7,7 +7,7 @@
 #              wayland (usb = keys, boot / plymouth = grub)
 #
 # Everything happens in one fzf window: the main menu (📂 opens the sub-menu of a setup, ➜ option of the dump,
-# ⚙️ runs: enter twice) and the sub-menus (their actions, ↩️ Back / esc: main menu). A setup runs in the background
+# ⚙️ runs: enter twice) and the sub-menus (their actions, ↩ Back / esc: main menu). A setup runs in the background
 # (ctrl-c stops it), its output is shown live on the right and its questions are asked in the list of the window
 # (utils.sh ask_* -> fzf --listen API); after it the cursor is back on the entry that ran.
 # Internal modes called by fzf (state shared in $DUMP_STATE_DIR):
@@ -166,7 +166,7 @@ MODE_FILE="$DUMP_STATE_DIR/mode"       # menu | answer (a task waits for an answ
 LEVEL_FILE="$DUMP_STATE_DIR/level"     # main | <setup id> (its sub-menu is open)
 ARMED_FILE="$DUMP_STATE_DIR/armed"     # "<level> <index>": enter pressed once on a run entry
 MAIN_POS_FILE="$DUMP_STATE_DIR/main_pos" # Index of the main entry of the open sub-menu (Back goes back on it)
-EMOJI_PAD_FILE="$DUMP_STATE_DIR/emoji_pad" # Spaces after the ⚙️ / ↩️ icons (measure_emoji)
+EMOJI_PAD_FILE="$DUMP_STATE_DIR/emoji_pad" # Spaces after the ⚙️ icon in the list and the header (measure_emoji)
 EMOJI_PAD=$(cat "$EMOJI_PAD_FILE" 2> /dev/null || true)
 EMOJI_PAD="${EMOJI_PAD:- }"
 
@@ -499,26 +499,27 @@ run_task() {
 # =========================
 # Menu
 # =========================
-# Icon of a kind of entry (📂 sub-menu, ➜ option, ⚙️ runs, ↩️ back, 🚪 quit) + its spaces: 3 columns each on screen
-# (⚙️ / ↩️ have a variation selector: 2 columns for fzf, 1 or 2 for the terminal, EMOJI_PAD fills the rest)
+# Icon of a kind of entry (📂 sub-menu, ➜ option, ⚙️ runs, ↩ back, 🚪 quit) + its spaces: 3 columns each on screen
+# (⚙️ has a variation selector: 2 columns for fzf, 1 or 2 for the terminal, EMOJI_PAD fills the rest)
 entry_icon() {
     case "$1" in
         menu) printf '%s' "📂 " ;;
         option) printf '%s' "${YELLOW}${BOLD}➜${RESET}  " ;;
         run) printf '%s' "⚙️$EMOJI_PAD" ;;
-        back) printf '%s' "↩️$EMOJI_PAD" ;;
+        back) printf '%s' "↩  " ;;
         quit) printf '%s' "🚪 " ;;
     esac
 }
 
 # Max width of a line of the list: 45% of the window (the preview takes 55%) minus the borders, the pointer and 2
-# free columns. No line reaches the edge: on a terminal drawing ⚙️ on 1 column its line ends 1 column before where
-# fzf thinks, a character drawn there by another line would stay
+# free columns. The width of the terminal itself (FZF_COLUMNS is the one inside the borders, only set in a reload):
+# the states are cut at the same place at the start and after a reload
 list_room() {
-    local columns="${FZF_COLUMNS:-}"
+    local columns
 
-    if [[ -z "$columns" ]]; then
-        columns=$(stty size < /dev/tty 2> /dev/null | cut -d ' ' -f 2)
+    columns=$(stty size < /dev/tty 2> /dev/null | cut -d ' ' -f 2 || true)
+    if [[ -z "$columns" && -n "${FZF_COLUMNS:-}" ]]; then
+        columns=$((FZF_COLUMNS + 4))
     fi
     echo $(((${columns:-100} - 2) * 45 / 100 - 6))
 }
@@ -528,6 +529,8 @@ list_room() {
 menu_entries() {
     local pid=""
     local name=""
+# Every line ends with a space: fzf clears a replaced line only up to the end of the old one, and on a terminal
+# drawing ⚙️ on 1 column (VTE) a line with it ends 1 column before where fzf thinks: the column left is that space
     local level
     local item
     local id
@@ -541,7 +544,7 @@ menu_entries() {
 
     read -r pid _ _ name <<< "$(running_task)" || true
     if [[ -n "$pid" ]]; then
-        echo "${YELLOW}${BOLD}⏳ Running: $name${RESET}"
+        echo "${YELLOW}${BOLD}⏳ Running: $name${RESET} "
         return 0
     fi
     level=$(level)
@@ -567,14 +570,18 @@ menu_entries() {
             state=$(sub_note "$level" "$id")
         fi
         text="${state#*|}"
-        if [[ "$state_room" -ge 8 && ${#text} -gt "$state_room" ]]; then
+        # No room (narrow window): no state, it is in the preview (fzf would cut the line with ··, 1 column further
+        # on a ⚙️ line)
+        if [[ "$state_room" -lt 8 ]]; then
+            state=""
+        elif [[ ${#text} -gt "$state_room" ]]; then
             state="${state%%|*}|${text:0:$((state_room - 1))}…"
         fi
         if [[ -n "$state" ]]; then
             # Padded by characters: printf %-*s counts bytes
-            printf '%s%s%*s  %s\n' "$(entry_icon "$kind")" "$label" $((width - ${#label})) "" "$(status_text "$state")"
+            printf '%s%s%*s  %s \n' "$(entry_icon "$kind")" "$label" $((width - ${#label})) "" "$(status_text "$state")"
         else
-            echo "$(entry_icon "$kind")$label"
+            echo "$(entry_icon "$kind")$label "
         fi
     done
 }
@@ -1159,19 +1166,19 @@ MAIN_POS_FILE="$DUMP_STATE_DIR/main_pos"
 EMOJI_PAD_FILE="$DUMP_STATE_DIR/emoji_pad"
 
 # Columns of an emoji with a variation selector (⚙️) on this terminal: fzf counts 2, some terminals draw 1 (VTE).
-# Asked to the terminal (cursor position after it): on 1 column the icons get one more space (EMOJI_PAD), the labels
+# Asked to the terminal (cursor position after it): on 1 column the icon gets one more space (EMOJI_PAD), the labels
 # stay aligned with the 📂 ones
 measure_emoji() {
-    local col=""
+    local reply=""
 
     EMOJI_PAD=" "
     if stty -echo -icanon < /dev/tty 2> /dev/null; then
-        # ESC[6n -> ESC[<row>;<col>R
+        # ESC[6n -> ESC[<row>;<col>R (keys typed meanwhile can come before it)
         printf '\r⚙️\033[6n' > /dev/tty
-        IFS='[;' read -r -s -d R -t 1 _ _ col < /dev/tty || true
+        read -r -s -d R -t 1 reply < /dev/tty || true
         printf '\r\033[K' > /dev/tty
         stty sane < /dev/tty 2> /dev/null || true
-        if [[ "$col" == "2" ]]; then
+        if [[ "$reply" =~ \[[0-9]+\;2$ ]]; then
             EMOJI_PAD="  "
         fi
     fi

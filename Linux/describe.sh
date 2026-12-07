@@ -16,9 +16,6 @@ RESET=$'\033[0m'
 
 ENTRY="${1:-}"
 LABEL="${2:-}"
-# Spaces after ⚙️ / ↩️ measured by dump.sh for this terminal (aligned with the 📂 line)
-EMOJI_PAD=$(cat "${DUMP_STATE_DIR:-/nonexistent}/emoji_pad" 2> /dev/null || true)
-EMOJI_PAD="${EMOJI_PAD:- }"
 
 title() {
     echo "${BOLD}${MAGENTA}$1${RESET}"
@@ -26,12 +23,14 @@ title() {
 }
 
 # What enter does on the entry
+# (⚙️: one space then a color, fzf puts the colored text where it counts it: under the text of the 📂 line on every
+# terminal, even one drawing ⚙️ on 1 column)
 kind() {
     case "$1" in
         menu) echo "📂 ${CYAN}Menu${RESET}: enter opens its actions ${GREY}(nothing runs yet)${RESET}" ;;
-        run) echo "⚙️${EMOJI_PAD}${YELLOW}Runs${RESET}: enter twice ${GREY}(first one: confirmation, ctrl-c: stop)${RESET}" ;;
+        run) echo "⚙️ ${YELLOW}Runs${RESET}: enter twice ${GREY}(first one: confirmation, ctrl-c: stop)${RESET}" ;;
         option) echo "${YELLOW}➜${RESET}  ${GREEN}Option of the dump${RESET}: enter changes it ${GREY}(questions in the list, nothing installed)${RESET}" ;;
-        back) echo "↩️${EMOJI_PAD}Back to the main menu ${GREY}(esc does it too)${RESET}" ;;
+        back) echo "↩  Back to the main menu ${GREY}(esc does it too)${RESET}" ;;
         quit) echo "🚪 Leave the menu" ;;
     esac
     echo
