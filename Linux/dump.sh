@@ -7,7 +7,7 @@
 #              wayland (usb = keys, boot / plymouth = grub)
 #
 # Everything happens in one fzf window: the main menu (📂 opens the sub-menu of a setup, ➜ option of the dump,
-# ⚙️ runs: enter twice) and the sub-menus (their actions, ↩️ Back / esc: main menu). A setup runs in the background
+# 🔧 runs: enter twice) and the sub-menus (their actions, 🔙 Back / esc: main menu). A setup runs in the background
 # (ctrl-c stops it), its output is shown live on the right and its questions are asked in the list of the window
 # (utils.sh ask_* -> fzf --listen API); after it the cursor is back on the entry that ran.
 # Internal modes called by fzf (state shared in $DUMP_STATE_DIR):
@@ -62,23 +62,23 @@ MAIN_ITEMS=(
 # Actions of the sub-menu of a setup: "<do>|<label>", <do> given to its launch.sh --do (every action runs: enter twice)
 sub_items() {
     case "$1" in
-        pam) printf '%s\n' "Activate|Activate: password AND a main usb key to log in" \
+        pam) printf '%s\n' "Activate|Activate: password + usb key" \
             "Deactivate|Deactivate: password only" ;;
         lock) printf '%s\n' "lock-on|USB Lock: activate" "lock-off|USB Lock: deactivate" \
             "power-on|Power Shutdown: activate" "power-off|Power Shutdown: deactivate" \
             "both-on|Both: activate" "both-off|Both: deactivate" ;;
-        intruder) printf '%s\n' "failed|Activate: a picture at each failed password" \
-            "interval|Activate: a picture every N seconds while locked" "both|Activate: both" \
+        intruder) printf '%s\n' "failed|Activate: on a failed password" \
+            "interval|Activate: every N seconds while locked" "both|Activate: both" \
             "Deactivate|Deactivate" ;;
-        custom) printf '%s\n' "universe|universe: my-universe repositories (mandatory / auto)" \
+        custom) printf '%s\n' "universe|universe: repositories (mandatory / auto)" \
             "all|All: libs + xsuite" "libs|Libs: libutils + brain" "xsuite|xsuite: xstyle, xdesk, xmouse, xcluster" \
             "libutils|libutils" "brain|brain" "xstyle|xstyle" "xdesk|xdesk" "xmouse|xmouse" "xcluster|xcluster" ;;
         ai) printf '%s\n' "Claude Code|Claude Code" "Ollama|Ollama" "Skills|Skills" "Skills context|Skills context" \
             "Claude Code,Skills,Skills context|Claude Code + skills + context" ;;
-        n8n) printf '%s\n' "Activate|Activate: n8n on http://localhost:5678" "Deactivate|Deactivate" ;;
-        git) printf '%s\n' "config|Config: git user, delivery folders, ssh key" "clone|Clone repositories" ;;
-        grub) printf '%s\n' "order|Boot order (UEFI)" "menu|Boot mode: GRUB menu at each boot" \
-            "direct|Boot mode: one system started directly" "os-prober|Windows & other systems in GRUB (on / off)" \
+        n8n) printf '%s\n' "Activate|Activate: localhost:5678" "Deactivate|Deactivate" ;;
+        git) printf '%s\n' "config|Config: user, folders, ssh key" "clone|Clone repositories" ;;
+        grub) printf '%s\n' "order|Boot order (UEFI)" "menu|Boot mode: GRUB menu" \
+            "direct|Boot mode: one system directly" "os-prober|os-prober: other systems in GRUB" \
             "default|GRUB default entry" "reboot|Reboot once to..." "restore|Restore the boot" "theme|GRUB theme" \
             "plymouth|Plymouth theme" ;;
         wayland) printf '%s\n' "all|Wayland: every style + switcher" "system|System" "dev|Dev / low level" \
@@ -477,9 +477,9 @@ run_task() {
         "${TASK_CMD[@]}" || status=1
         echo
         if [[ "$status" -eq 0 ]]; then
-            ok "${BOLD}$TASK_NAME${RESET} done"
+            ok "Done"
         else
-            failed "$TASK_NAME (see the errors above)"
+            failed "Failed (see the errors above)"
         fi
     } > "$DUMP_LOG" 2>&1 < /dev/null
     if [[ "$status" -eq 0 ]]; then
@@ -496,13 +496,15 @@ run_task() {
 # =========================
 # Menu
 # =========================
-# Icon of a kind of entry (📂 sub-menu, ➜ option, ⚙️ runs, ↩️ back, 🚪 quit), followed by its space
+# Icon of a kind of entry (📂 sub-menu, ➜ option, 🔧 runs, 🔙 back, 🚪 quit) + its spaces: 3 columns each
+# Only emojis 2 columns wide everywhere: never one with a variation selector (⚙️, ↩️: 2 columns for fzf but 1 for
+# VTE -> shifted lines, characters left behind), nor the same symbol without it (⚙: small grey text glyph)
 entry_icon() {
     case "$1" in
         menu) printf '%s' "📂 " ;;
         option) printf '%s' "${YELLOW}${BOLD}➜${RESET}  " ;;
-        run) printf '%s' "⚙️ " ;;
-        back) printf '%s' "↩️ " ;;
+        run) printf '%s' "🔧 " ;;
+        back) printf '%s' "🔙 " ;;
         quit) printf '%s' "🚪 " ;;
     esac
 }
@@ -523,7 +525,7 @@ menu_entries() {
 
     read -r pid _ _ name <<< "$(running_task)" || true
     if [[ -n "$pid" ]]; then
-        echo "${YELLOW}${BOLD}⏳ Running: $name${RESET} ${GREY}(output on the right, ctrl-c stops it)${RESET}"
+        echo "${YELLOW}${BOLD}⏳ Running: $name${RESET}"
         return 0
     fi
     level=$(level)
@@ -547,7 +549,8 @@ menu_entries() {
             state=$(sub_note "$level" "$id")
         fi
         if [[ -n "$state" ]]; then
-            printf '%s%-*s  %s\n' "$(entry_icon "$kind")" "$width" "$label" "$(status_text "$state")"
+            # Padded by characters: printf %-*s counts bytes
+            printf '%s%s%*s  %s\n' "$(entry_icon "$kind")" "$label" $((width - ${#label})) "" "$(status_text "$state")"
         else
             echo "$(entry_icon "$kind")$label"
         fi
@@ -569,19 +572,17 @@ status_line() {
 
 menu_header() {
     local pid=""
-    local name=""
     local level
     local armed_level=""
     local armed_index=""
     local label
     local last
 
-    read -r pid _ _ name <<< "$(running_task)" || true
+    read -r pid _ <<< "$(running_task)" || true
     level=$(level)
-    echo "${GREY}📂 menu • ${YELLOW}➜${GREY} option • ⚙️ runs (enter twice)${RESET}"
+    echo "${GREY}📂 menu • ${YELLOW}➜${GREY} option • 🔧 runs (enter twice)${RESET}"
     if [[ -n "$pid" ]]; then
-        echo "${GREY}ctrl-c stop the run • ctrl-l whole output${RESET}"
-        echo "${YELLOW}${BOLD}⏳ Running: $name${RESET}"
+        echo "${GREY}ctrl-c stop the run • output on the right${RESET}"
         return 0
     fi
     if [[ "$level" == "main" ]]; then
@@ -592,7 +593,7 @@ menu_header() {
     if [[ -f "$ARMED_FILE" ]]; then
         read -r armed_level armed_index < "$ARMED_FILE" || true
         label=$(entry_at "$armed_level" "$armed_index" | cut -d '|' -f 3)
-        echo "${YELLOW}${BOLD}⚙️  Press enter again to run: $label${RESET} ${GREY}(move / esc: cancel)${RESET}"
+        echo "${YELLOW}${BOLD}🔧 Press enter again to run: $label${RESET} ${GREY}(move / esc: cancel)${RESET}"
     elif [[ -f "$DUMP_STATE_DIR/last" ]]; then
         last=$(cat "$DUMP_STATE_DIR/last")
         echo "Last: $(status_line "$DUMP_STATE_DIR/$last.status")"
@@ -697,9 +698,10 @@ task_title() {
 output_title() {
     local plain
 
-    plain=$(sed 's/\x1b\[[0-9;]*m//g' <<< "$1")
+    # Display width (wc -L: an emoji is 2 columns), the rule stops 1 column before the edge (no wrap)
+    plain=$(sed 's/\x1b\[[0-9;]*m//g' <<< "$1" | wc -L)
     echo
-    echo "$1 ${GREY}$(repeat "─" $((${FZF_PREVIEW_COLUMNS:-80} - ${#plain} - 2)))${RESET}"
+    echo "$1 ${GREY}$(repeat "─" $((${FZF_PREVIEW_COLUMNS:-80} - plain - 2)))${RESET}"
 }
 
 # Output of a task: live while it runs (until the task ends), folded or whole (ctrl-l) when finished
@@ -742,7 +744,7 @@ preview_entry() {
     # A task runs (list locked): its live output
     if [[ -n "$pid" ]]; then
         task_title "$name"
-        output_title "${YELLOW}${BOLD}⏳ Running${RESET} ${GREY}(ctrl-c stops it)${RESET}"
+        output_title "${BOLD}Live output${RESET}"
         show_output "$key" "$pid"
         return 0
     fi
@@ -902,7 +904,7 @@ action_interrupt() {
     kill -KILL -- "-$pid" 2> /dev/null || true
     {
         echo
-        skipped "$name stopped (ctrl-c)"
+        skipped "Stopped (ctrl-c)"
     } >> "$DUMP_STATE_DIR/$key.log" 2>&1
     echo "CANCELLED $name $(date +%H:%M:%S)" > "$DUMP_STATE_DIR/$key.status"
     echo "$key" > "$DUMP_STATE_DIR/last"
@@ -1201,7 +1203,7 @@ bash "$SELF" --entries | fzf --listen --no-sort --layout=reverse --height=100% -
     --header "$(bash "$SELF" --header)" --header-first \
     --prompt "$(bash "$SELF" --prompt)" --pointer "👉" --marker "✔" \
     --preview "bash $SELF_Q --preview {n}" \
-    --preview-window "right,60%,wrap-word,follow,border-rounded" --preview-wrap-sign "    " --preview-label " Details & output " \
+    --preview-window "right,55%,wrap-word,follow,border-rounded" --preview-wrap-sign "    " --preview-label " Details & output " \
     --bind "start:pos($start_pos)" \
     --bind "enter:transform(bash $SELF_Q --action {n} {+f} {q})" \
     --bind "esc:transform(bash $SELF_Q --escape)" \

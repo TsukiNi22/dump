@@ -76,6 +76,37 @@ count_state() {
     fi
 }
 
+# State of a set of items, short to fit in the list: "on|all set up (4/4)", "partial|missing: a, b (2/4)",
+# "off|not set up (0/4)": items_state <found names, one per line> <every name>...
+items_state() {
+    local found="$1"
+    local -a missing=()
+    local name
+    local total
+    local count
+
+    shift
+    total=$#
+    for name in "$@"; do
+        if ! \grep -qxF -- "$name" <<< "$found"; then
+            missing+=("$name")
+        fi
+    done
+    count=$((total - ${#missing[@]}))
+    if [[ "$count" -eq "$total" ]]; then
+        echo "on|all set up ($count/$total)"
+    elif [[ "$count" -gt 0 ]]; then
+        echo "partial|missing: $(joined "${missing[@]}") ($count/$total)"
+    else
+        echo "off|not set up (0/$total)"
+    fi
+}
+
+# First UEFI entries "a > b > c" of uefi_entries, short labels (Windows Boot Manager -> Windows): fit in the list
+short_order() {
+    head -n 3 <<< "$1" | cut -f 4 | sed 's/^Windows Boot Manager$/Windows/' | paste -sd '>' | sed 's/>/ > /g'
+}
+
 # "a, b" of the names whose check passed: joined <name>...
 joined() {
     local text=""
@@ -132,7 +163,7 @@ boot_mode() {
             echo "menu|GRUB menu at each boot (${timeout:-?} s)"
         fi
     else
-        echo "direct|$first_label starts directly"
+        echo "direct|${first_label/#Windows Boot Manager/Windows} directly"
     fi
 }
 
@@ -227,7 +258,7 @@ status_keys() {
 
 status_pam() {
     if pam_active; then
-        echo "on|active: password AND a main usb key"
+        echo "on|active: password + usb key"
     else
         echo "off|not set up (password only)"
     fi
@@ -274,32 +305,26 @@ status_dotfile() {
     [[ -f "$USER_HOME/.config/nvim/init.lua" ]] && found+=("nvim")
     [[ -f "$USER_HOME/.tmux.conf" ]] && found+=("tmux")
     [[ -d "$USER_HOME/.config/fastfetch" ]] && found+=("fastfetch")
-    echo "$(count_state ${#found[@]} 4)|$(joined "${found[@]}")${found[*]:+ }(${#found[@]}/4)"
+    items_state "$(printf '%s\n' "${found[@]}")" zsh nvim tmux fastfetch
 }
 
 status_package() {
     local -a tools=(gh cmake valgrind docker nmap glow code)
     local tool
-    local count=0
+    local installed=""
 
     for tool in "${tools[@]}"; do
-        command -v "$tool" > /dev/null && count=$((count + 1))
+        command -v "$tool" > /dev/null && installed+="$tool"$'\n'
     done
-    echo "$(count_state "$count" ${#tools[@]})|$count/${#tools[@]} tools found (gh, cmake, docker, code...)"
+    items_state "$installed" "${tools[@]}"
 }
 
 status_custom() {
-    local -a found=()
-
-    mapfile -t found < <(custom_installed)
-    echo "$(count_state ${#found[@]} 7)|$(joined "${found[@]}")${found[*]:+ }(${#found[@]}/7)"
+    items_state "$(custom_installed)" universe libutils brain xstyle xdesk xmouse xcluster
 }
 
 status_ai() {
-    local -a found=()
-
-    mapfile -t found < <(ai_installed)
-    echo "$(count_state ${#found[@]} 4)|$(joined "${found[@]}")${found[*]:+ }(${#found[@]}/4)"
+    items_state "$(ai_installed)" "Claude Code" Ollama Skills "Skills context"
 }
 
 status_n8n() {
@@ -375,9 +400,9 @@ grub_note() {
             entries=$(cached uefi_entries uefi_entries)
             [[ -z "$entries" ]] && return 0
             if [[ -f "$STATUS_ORDER_SERVICE" ]]; then
-                echo "on|$(head -n 3 <<< "$entries" | cut -f 4 | paste -sd '>' | sed 's/>/ > /g'), kept at each boot"
+                echo "on|kept: $(short_order "$entries")"
             else
-                echo "info|now: $(head -n 3 <<< "$entries" | cut -f 4 | paste -sd '>' | sed 's/>/ > /g')"
+                echo "info|now: $(short_order "$entries")"
             fi
             ;;
         menu|direct)
@@ -487,7 +512,7 @@ print_status() {
     echo "  ${GREY}$(repeat "─" 70)${RESET}"
     for id in "${STATUS_IDS[@]}"; do
         label=$(main_label "$id")
-        printf '  %-*s %s\n' "$width" "$label" "$(status_text "$(status_of "$id")")"
+        printf '  %s%*s %s\n' "$label" $((width - ${#label})) "" "$(status_text "$(status_of "$id")")"
     done
     echo
     echo "  ${GREY}● set up   ◐ partly   ○ not set up${RESET}"
