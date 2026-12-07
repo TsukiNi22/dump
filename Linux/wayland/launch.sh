@@ -1,6 +1,6 @@
 #!/bin/bash
-# Usage: sudo bash wayland/launch.sh
-# (asks which config: every style with the switcher, one style alone, or remove)
+# Usage: sudo bash wayland/launch.sh [--do all | system | dev | ado | tty | miku | photographer | remove]
+# (asked when not given: every style with the switcher, one style alone, or remove)
 # Hyprland and the configs of the wayland-desktop repository (styles inspired by its POCs): its install.sh installs the
 # packages of the chosen config for the distribution (fedora-like, debian-like, arch-like), then the configs for the user
 set -euo pipefail
@@ -8,6 +8,11 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 source "$SCRIPT_DIR/../utils.sh"
 
+DO=""
+if [[ "${1:-}" == "--do" ]]; then
+    DO="${2:-}"
+    shift 2
+fi
 WAYLAND_REPO_URL="https://github.com/$GITHUB_USER/wayland-desktop.git"
 WAYLAND_LOCAL_DIR="$USER_HOME/personal_delivery/other/wayland-desktop" # Clone of the Git setup (when on its main branch)
 WAYLAND_MANAGED_DIR="$USER_HOME/.local/share/wayland-desktop"
@@ -42,9 +47,23 @@ setup_wayland() {
 # =========================
 install_packages gum git || exit 1
 
-CHOICE=$(ask_choose "Wayland config:" \
-    "Wayland (every style + switcher)" "System" "Dev / low level" "Ado / blue rose" "Terminal / better-tty" \
-    "Miku" "Photographer" "Remove the config") || CHOICE="Cancel"
+LABELS=("Wayland (every style + switcher)" "System" "Dev / low level" "Ado / blue rose" "Terminal / better-tty" "Miku"
+    "Photographer" "Remove the config")
+MODES=(all system dev ado tty miku photographer remove)
+CHOICE="Cancel"
+if [[ -n "$DO" ]]; then
+    for i in "${!MODES[@]}"; do
+        if [[ "${MODES[$i]}" == "$DO" ]]; then
+            CHOICE="${LABELS[$i]}"
+        fi
+    done
+    if [[ "$CHOICE" == "Cancel" ]]; then
+        failed "Unknown wayland config '$DO' (${MODES[*]})"
+        exit 1
+    fi
+else
+    CHOICE=$(ask_choose "Wayland config:" "${LABELS[@]}") || CHOICE="Cancel"
+fi
 case "$CHOICE" in
     "Wayland (every style + switcher)") MODE="all" ;;
     "System") MODE="system" ;;

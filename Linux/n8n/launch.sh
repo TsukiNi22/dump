@@ -1,12 +1,16 @@
 #!/bin/bash
-# Usage: sudo bash n8n/launch.sh
-# (asks to activate or deactivate n8n)
+# Usage: sudo bash n8n/launch.sh [--do Activate | Deactivate] (asked when not given)
 # n8n workflow automation as a rootless podman container run by a systemd user service (quadlet), http://localhost:5678
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 source "$SCRIPT_DIR/../utils.sh"
 
+DO=""
+if [[ "${1:-}" == "--do" ]]; then
+    DO="${2:-}"
+    shift 2
+fi
 SERVICE="n8n.service"
 QUADLET="n8n.container"
 QUADLET_DIR="$USER_HOME/.config/containers/systemd"
@@ -42,7 +46,10 @@ deactivate() {
     ok "n8n service removed (the volume n8n_data keeps the workflows)"
 }
 
-CHOICE=$(ask_choose "n8n:" "Activate" "Deactivate") || CHOICE="Cancel"
+CHOICE="$DO"
+if [[ -z "$CHOICE" ]]; then
+    CHOICE=$(ask_choose "n8n:" "Activate" "Deactivate") || CHOICE="Cancel"
+fi
 case "$CHOICE" in
     "Activate") run_step "SETUP-N8N" "Setup of n8n" activate ;;
     "Deactivate") deactivate ;;
