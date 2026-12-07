@@ -1,0 +1,11 @@
+[Unit]
+Description=Put back the UEFI boot order chosen with the dump script
+ConditionPathIsDirectory=/sys/firmware/efi
+ConditionFileNotEmpty=/etc/dump/boot-order
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/dump-boot-order.sh apply
+
+[Install]
+WantedBy=multi-user.target
