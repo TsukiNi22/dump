@@ -16,14 +16,34 @@ answer = null;
 // Message
 message = null;
 
-// Password prompt
+// Password prompt: only the bullets, the status text below stands for the prompt
 bullets = null;
-prompt = null;
 bullet.image = Image.Text("*", 1, 1, 1);
 
-// Flow
-state.status = "play";
-state.time = 0.0;
+//--------------------------------- Status text (loading / shutdown / reboot) ----------
+// Fake progress at the bottom: "loading" -> "loading." -> "loading.." -> "loading..." in a loop
+// (boot: during the password and until the login screen, "shutdown" / "reboot" when the system stops)
+mode = Plymouth.GetMode();
+if (mode == "shutdown") {
+  status_text.word = "shutdown";
+} else if (mode == "reboot") {
+  status_text.word = "reboot";
+} else {
+  status_text.word = "loading";
+}
+
+dots = "";
+for (i = 0; i < 4; i++) {
+  status_text.image[i] = Image.Text(status_text.word + dots, 1, 1, 1);
+  dots = dots + ".";
+}
+
+// Left edge of the longest text: the word stays still while the dots come
+status_text.sprite = Sprite(status_text.image[0]);
+status_text.sprite.SetX(screen.half.w - status_text.image[3].GetWidth() / 2);
+status_text.sprite.SetY(screen.h - 4 * status_text.image[0].GetHeight());
+status_text.step = 0;
+status_frames = 20; // Refreshes per dot (50 per second -> a new dot every 0.4 s)
 
 //--------------------------------- Refresh (Logo animation) --------------------------
 
@@ -41,12 +61,20 @@ progress = 0;
 fun refresh_callback ()
   {
     flyingman_sprite.SetImage(flyingman_image[Math.Int(progress / 2) % 50]);
+
+    // The text image changes only when a dot comes or goes
+    step = Math.Int(progress / status_frames) % 4;
+    if (step != status_text.step) {
+      status_text.step = step;
+      status_text.sprite.SetImage(status_text.image[step]);
+    }
     progress++;
   }
-  
+
 Plymouth.SetRefreshFunction (refresh_callback);
 
-//------------------------------------- Password prompt -------------------------------
+//------------------------------------- Question prompt -------------------------------
+// Above the status text
 fun DisplayQuestionCallback(prompt, entry) {
     question = null;
     answer = null;
@@ -57,26 +85,20 @@ fun DisplayQuestionCallback(prompt, entry) {
     question.image = Image.Text(prompt, 1, 1, 1);
     question.sprite = Sprite(question.image);
     question.sprite.SetX(screen.half.w - question.image.GetWidth() / 2);
-    question.sprite.SetY(screen.h - 4 * question.image.GetHeight());
+    question.sprite.SetY(screen.h - 8 * question.image.GetHeight());
 
     answer.image = Image.Text(entry, 1, 1, 1);
     answer.sprite = Sprite(answer.image);
     answer.sprite.SetX(screen.half.w - answer.image.GetWidth() / 2);
-    answer.sprite.SetY(screen.h - 2 * answer.image.GetHeight());
+    answer.sprite.SetY(screen.h - 6 * answer.image.GetHeight());
 }
 Plymouth.SetDisplayQuestionFunction(DisplayQuestionCallback);
 
 //------------------------------------- Password prompt -------------------------------
+// No prompt text (the animated "loading" stays): one bullet per typed character, under it
 fun DisplayPasswordCallback(nil, bulletCount) {
-    state.status = "pause";
     totalWidth = bulletCount * bullet.image.GetWidth();
     startPos = screen.half.w - totalWidth / 2;
-
-    //prompt.image = Image.Text("You shall give me a password to go this way: ", 1, 1, 1);
-    prompt.image = Image.Text("loading...", 1, 1, 1);
-    prompt.sprite = Sprite(prompt.image);
-    prompt.sprite.SetX(screen.half.w - prompt.image.GetWidth() / 2);
-    prompt.sprite.SetY(screen.h - 4 * prompt.image.GetHeight());
 
     // Clear all bullets (user might hit backspace)
     bullets = null;
@@ -88,11 +110,9 @@ fun DisplayPasswordCallback(nil, bulletCount) {
 }
 Plymouth.SetDisplayPasswordFunction(DisplayPasswordCallback);
 
-//--------------------------- Normal display (unset all text) ----------------------
+//--------------------------- Normal display (unset all text but the status) ----------
 fun DisplayNormalCallback() {
-    state.status = "play";
     bullets = null;
-    prompt = null;
     message = null;
     question = null;
     answer = null;
@@ -106,8 +126,3 @@ fun MessageCallback(text) {
     message.sprite.SetPosition(screen.half.w - message.image.GetWidth() / 2, message.image.GetHeight());
 }
 Plymouth.SetMessageFunction(MessageCallback);
-
-//----------------------------------------- NEW: Trigger password prompt ----------
-fun plymouth_password_prompt(p) {
-    DisplayPasswordCallback(p, 0);  // 0 bullets initially
-}
