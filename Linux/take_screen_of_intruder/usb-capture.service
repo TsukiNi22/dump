@@ -1,10 +1,10 @@
 [Unit]
-Description=USB Capture Listener
-After=display-manager.service
+Description=Screen Of Intruder: webcam pictures when no main usb key is plugged (dump script)
+After=systemd-journald.service display-manager.service
 
 [Service]
+# root: reads the failed passwords in the journal, the pictures are given to the user
 ExecStart=/usr/local/bin/usb-capture-listener.sh
-User=WHOAMI
 Restart=always
 
 [Install]
