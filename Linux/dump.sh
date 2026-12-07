@@ -1,59 +1,186 @@
 #!/bin/bash
-# Usage: sudo bash dump.sh
-# Interactive menu running the setups of this folder (each one in <setup>/launch.sh)
+# Usage: sudo bash dump.sh [update | status | <setup>]
+#   (nothing)  loading screen (S: system update, any other key: the menu), then the menu
+#   update     loading screen running the system update, then the menu
+#   status     state of every setup in the terminal (nothing is run)
+#   <setup>    the menu opened on a setup: keys, pam, lock, intruder, dotfile, package, custom, ai, n8n, git, grub,
+#              wayland (usb = keys, boot / plymouth = grub)
 #
-# A loading screen (fixed title, logs below) runs the system update, then everything happens in one fzf window:
-# a setup runs in the background, its output is shown live on the right and its questions are asked in the list
-# of the window (utils.sh ask_* -> fzf --listen API).
+# Everything happens in one fzf window: the main menu (📂 opens the sub-menu of a setup, ➜ option of the dump,
+# ⚙️ runs: enter twice) and the sub-menus (their actions, ↩️ Back / esc: main menu). A setup runs in the background
+# (ctrl-c stops it), its output is shown live on the right and its questions are asked in the list of the window
+# (utils.sh ask_* -> fzf --listen API); after it the cursor is back on the entry that ran.
 # Internal modes called by fzf (state shared in $DUMP_STATE_DIR):
-#   --entries               print the menu entries
-#   --header                print the header (keys + running / last setup)
-#   --prompt                print the prompt (menu or running)
+#   --entries               print the entries of the current menu
+#   --header                print the header (legend, keys, armed run, running / last setup)
+#   --prompt                print the prompt (menu, sub-menu or running)
 #   --input                 print the fzf actions of the input line (hidden while a task runs)
-#   --preview <n>           details of the entry n + its last / running output
-#   --action <n> <f> <q>    enter: run the entry n, or validate a question (<f> = selected items, <q> = query)
-#   --escape                esc: cancel a question, or quit
+#   --preview <n>           details of the entry n + its state + its last / running output
+#   --action <n> <f> <q>    enter: open / run the entry n, or validate a question (<f> = selected items, <q> = query)
+#   --escape                esc: cancel a question / an armed run, back to the main menu, or quit
+#   --focus <n>             the cursor moved: the armed run is cancelled
+#   --interrupt             ctrl-c: stop the running setup, or quit
 #   --toggle-log            ctrl-l: switch the preview between the end and the whole output
-#   --task <n>              run a task (background)
+#   --task <level> <n>      run the entry n of a menu (background)
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 source "$SCRIPT_DIR/utils.sh"
+source "$SCRIPT_DIR/status.sh"
 
+# The fzf of the github releases (when the one of the repositories is too old) is in /usr/local/bin
+export PATH="/usr/local/bin:$PATH"
 SELF="$SCRIPT_DIR/dump.sh"
 SELF_Q=$(printf '%q' "$SELF")
-LOG_TAIL=20 # Lines of output shown under the details (ctrl-l: everything)
+OS_ID=$(. /etc/os-release && echo "${ID:-linux}")
+FZF_MIN_VERSION="0.59.0" # show-input / hide-input, the focus event, transform-*
+FZF_RELEASES_API="https://api.github.com/repos/junegunn/fzf/releases/latest"
+FZF_RELEASES_URL="https://github.com/junegunn/fzf/releases/download"
+
+# =========================
+# Menus
+# =========================
+# Main menu: "<id>|<kind>|<label>", kind: menu (opens the sub-menu of the setup), option (setting of the dump, runs at
+# once), run (runs: enter twice), quit
+MAIN_ITEMS=(
+    "update|run|System Update"
+    "keys|option|Usb Keys"
+    "pam|menu|Pam Usb"
+    "lock|menu|Usb Lock & Power Shutdown"
+    "intruder|menu|Screen Of Intruder"
+    "dotfile|run|Dotfile"
+    "package|run|Package & App"
+    "custom|menu|Custom Package & Binary"
+    "ai|menu|AI"
+    "n8n|menu|N8n"
+    "git|menu|Git"
+    "grub|menu|Grub & Plymouth"
+    "wayland|menu|Wayland"
+    "quit|quit|Quit"
+)
+
+# Actions of the sub-menu of a setup: "<do>|<label>", <do> given to its launch.sh --do (every action runs: enter twice)
+sub_items() {
+    case "$1" in
+        pam) printf '%s\n' "Activate|Activate: password AND a main usb key to log in" \
+            "Deactivate|Deactivate: password only" ;;
+        lock) printf '%s\n' "lock-on|USB Lock: activate" "lock-off|USB Lock: deactivate" \
+            "power-on|Power Shutdown: activate" "power-off|Power Shutdown: deactivate" \
+            "both-on|Both: activate" "both-off|Both: deactivate" ;;
+        intruder) printf '%s\n' "failed|Activate: a picture at each failed password" \
+            "interval|Activate: a picture every N seconds while locked" "both|Activate: both" \
+            "Deactivate|Deactivate" ;;
+        custom) printf '%s\n' "universe|universe: my-universe repositories (mandatory / auto)" \
+            "all|All: libs + xsuite" "libs|Libs: libutils + brain" "xsuite|xsuite: xstyle, xdesk, xmouse, xcluster" \
+            "libutils|libutils" "brain|brain" "xstyle|xstyle" "xdesk|xdesk" "xmouse|xmouse" "xcluster|xcluster" ;;
+        ai) printf '%s\n' "Claude Code|Claude Code" "Ollama|Ollama" "Skills|Skills" "Skills context|Skills context" \
+            "Claude Code,Skills,Skills context|Claude Code + skills + context" ;;
+        n8n) printf '%s\n' "Activate|Activate: n8n on http://localhost:5678" "Deactivate|Deactivate" ;;
+        git) printf '%s\n' "config|Config: git user, delivery folders, ssh key" "clone|Clone repositories" ;;
+        grub) printf '%s\n' "order|Boot order (UEFI)" "menu|Boot mode: GRUB menu at each boot" \
+            "direct|Boot mode: one system started directly" "os-prober|Windows & other systems in GRUB (on / off)" \
+            "default|GRUB default entry" "reboot|Reboot once to..." "restore|Restore the boot" "theme|GRUB theme" \
+            "plymouth|Plymouth theme" ;;
+        wayland) printf '%s\n' "all|Wayland: every style + switcher" "system|System" "dev|Dev / low level" \
+            "ado|Ado / blue rose" "tty|Terminal / better-tty" "miku|Miku" "photographer|Photographer" \
+            "remove|Remove the config" ;;
+    esac
+}
+
+# Entries of a sub-menu: "<do>|run|<label>" + Back
+sub_entries() {
+    sub_items "$1" | sed 's/^\([^|]*\)|/\1|run|/'
+    echo "back|back|Back"
+}
+
+# Entry <n> (index of fzf, 0 = first) of a menu: entry_at <level> <n>
+entry_at() {
+    [[ "$2" =~ ^[0-9]+$ ]] || return 0
+    if [[ "$1" == "main" ]]; then
+        echo "${MAIN_ITEMS[$2]:-}"
+    else
+        sub_entries "$1" | sed -n "$(($2 + 1))p"
+    fi
+}
+
+main_label() {
+    local item
+
+    for item in "${MAIN_ITEMS[@]}"; do
+        if [[ "${item%%|*}" == "$1" ]]; then
+            echo "${item##*|}"
+            return 0
+        fi
+    done
+}
+
+main_index() {
+    local i
+
+    for i in "${!MAIN_ITEMS[@]}"; do
+        if [[ "${MAIN_ITEMS[$i]%%|*}" == "$1" ]]; then
+            echo "$i"
+            return 0
+        fi
+    done
+    return 1
+}
+
+main_kind() {
+    local index
+
+    index=$(main_index "$1") || return 1
+    cut -d '|' -f 2 <<< "${MAIN_ITEMS[$index]}"
+}
+
+# Folder of the launch.sh of a setup
+setup_dir() {
+    case "$1" in
+        pam) echo "pam_usb" ;;
+        lock) echo "usb_lock_and_power_shutdown" ;;
+        intruder) echo "take_screen_of_intruder" ;;
+        package) echo "package_app" ;;
+        custom) echo "custom_package" ;;
+        grub) echo "grub_plymouth" ;;
+        *) echo "$1" ;;
+    esac
+}
+
+# Setup of a command line name (aliases: usb = keys, boot / plymouth = grub)
+setup_alias() {
+    case "$1" in
+        usb) echo "keys" ;;
+        boot|plymouth) echo "grub" ;;
+        quit) return 1 ;;
+        *) main_index "$1" > /dev/null && echo "$1" ;;
+    esac
+}
 
 # =========================
 # State
 # =========================
 DUMP_STATE_DIR="${DUMP_STATE_DIR:-}"
 USB_STATE_FILE="$DUMP_STATE_DIR/usb"
-RUNNING_FILE="$DUMP_STATE_DIR/running" # "<pid> <key> <name>" of the running task
+RUNNING_FILE="$DUMP_STATE_DIR/running" # "<pid> <key> <index> <name>" of the running task
 MODE_FILE="$DUMP_STATE_DIR/mode"       # menu | answer (a task waits for an answer)
+LEVEL_FILE="$DUMP_STATE_DIR/level"     # main | <setup id> (its sub-menu is open)
+ARMED_FILE="$DUMP_STATE_DIR/armed"     # "<level> <index>": enter pressed once on a run entry
+MAIN_POS_FILE="$DUMP_STATE_DIR/main_pos" # Index of the main entry of the open sub-menu (Back goes back on it)
 
 # State file: one key per line, "main:<vendor-id>:<device-id>" or "cancel:<vendor-id>:<device-id>"
-# (old format: 4 lines main vendor / device, cancel vendor / device)
-# Set MAIN_USBS and CANCEL_USBS ("<vendor-id>:<device-id>,..."), main_usb = the first main key
+# Set MAIN_USBS and CANCEL_USBS ("<vendor-id>:<device-id>,...")
 load_usbs() {
     local line
-    local -a old=()
 
     MAIN_USBS=""
     CANCEL_USBS=""
     if [[ -f "$USB_STATE_FILE" ]]; then
-        if grep -q -E '^(main|cancel):' "$USB_STATE_FILE"; then
-            while read -r line; do
-                case "$line" in
-                    main:*) MAIN_USBS+="${MAIN_USBS:+,}${line#main:}" ;;
-                    cancel:*) CANCEL_USBS+="${CANCEL_USBS:+,}${line#cancel:}" ;;
-                esac
-            done < "$USB_STATE_FILE"
-        else
-            mapfile -t old < "$USB_STATE_FILE"
-            [[ -n "${old[0]:-}" && -n "${old[1]:-}" ]] && MAIN_USBS="${old[0]}:${old[1]}"
-            [[ -n "${old[2]:-}" && -n "${old[3]:-}" ]] && CANCEL_USBS="${old[2]}:${old[3]}"
-        fi
+        while read -r line; do
+            case "$line" in
+                main:*) MAIN_USBS+="${MAIN_USBS:+,}${line#main:}" ;;
+                cancel:*) CANCEL_USBS+="${CANCEL_USBS:+,}${line#cancel:}" ;;
+            esac
+        done < "$USB_STATE_FILE"
     fi
     return 0
 }
@@ -68,7 +195,7 @@ save_usbs() {
     } > "$USB_STATE_FILE"
 }
 
-# Print "<pid> <key> <name>" of the running task (nothing when no task runs)
+# Print "<pid> <key> <index> <name>" of the running task (nothing when no task runs)
 running_task() {
     local pid
 
@@ -83,6 +210,10 @@ mode() {
     cat "$MODE_FILE" 2> /dev/null || echo "menu"
 }
 
+level() {
+    cat "$LEVEL_FILE" 2> /dev/null || echo "main"
+}
+
 # =========================
 # Usb selection
 # =========================
@@ -93,7 +224,6 @@ select_usb_list() {
     local excluded="$2"
     local -a chosen=()
     local -a choices=()
-    local -a keys=()
     local selected=""
     local usb=""
     local vendor_id=""
@@ -132,8 +262,9 @@ select_usb_list() {
             chosen+=("${usb,,}")
         fi
     done
-    keys=("${chosen[@]}")
-    [[ ${#keys[@]} -gt 0 ]] && printf '%s\n' "${keys[@]}"
+    if [[ ${#chosen[@]} -gt 0 ]]; then
+        printf '%s\n' "${chosen[@]}"
+    fi
     return 0
 }
 
@@ -184,19 +315,80 @@ select_usbs() {
 }
 
 # =========================
+# Menu tools
+# =========================
+fzf_ok() {
+    local version
+
+    command -v fzf > /dev/null || return 1
+    version=$(fzf --version | awk '{print $1}')
+    [[ "$(printf '%s\n' "$FZF_MIN_VERSION" "$version" | sort -V | head -n 1)" == "$FZF_MIN_VERSION" ]]
+}
+
+# Tools of the menu: fzf (recent enough), gum (questions of a setup run alone), curl (fzf API), gawk (outputs),
+# lsusb (usb keys), less
+menu_tools_ok() {
+    local tool
+
+    for tool in gum curl gawk lsusb less; do
+        command -v "$tool" > /dev/null || return 1
+    done
+    fzf_ok
+}
+
+# fzf of its github releases into /usr/local/bin (the one of the repositories is too old for the menu: debian...)
+install_fzf_release() {
+    local arch
+    local version
+    local tmp
+    local status=0
+
+    case "$(uname -m)" in
+        x86_64) arch="amd64" ;;
+        aarch64) arch="arm64" ;;
+        armv7l) arch="armv7" ;;
+        *) failed "No fzf release for $(uname -m)"; return 1 ;;
+    esac
+    version=$(curl -fsSL "$FZF_RELEASES_API" | sed -n 's/.*"tag_name": *"v\{0,1\}\([^"]*\)".*/\1/p' | head -n 1)
+    if [[ -z "$version" ]]; then
+        failed "Can't find the last fzf release ($FZF_RELEASES_API)"
+        return 1
+    fi
+    tmp=$(mktemp -d)
+    curl -fsSL -o "$tmp/fzf.tar.gz" "$FZF_RELEASES_URL/v$version/fzf-$version-linux_$arch.tar.gz" \
+        && tar -xzf "$tmp/fzf.tar.gz" -C "$tmp" \
+        && install -m 755 "$tmp/fzf" /usr/local/bin/fzf || status=1
+    rm -rf "$tmp"
+    hash -r
+    return "$status"
+}
+
+task_menu_tools() {
+    install_packages gum fzf usbutils less curl gawk || return 1
+    hash -r
+    if ! fzf_ok; then
+        warning "fzf $(fzf --version 2> /dev/null | awk '{print $1}') is too old for the menu (>= $FZF_MIN_VERSION needed)"
+        run_step "FZF-RELEASE" "fzf of its github releases (/usr/local/bin/fzf)" install_fzf_release || return 1
+    fi
+}
+
+# =========================
 # Tasks
 # =========================
 task_update() {
+    local status=0
+
     section "UPDATE"
-    box_open "UPDATE-PACKAGE"
-    if ! pkg_update; then
-        box_close "UPDATE-PACKAGE"
-        failed "Update package"
-        return 1
+    run_step "UPDATE-PACKAGE" "Update of the packages" pkg_update || status=1
+    if has_flatpak_apps; then
+        run_step "UPDATE-FLATPAK" "Update of the flatpak apps" flatpak_update || status=1
     fi
-    box_close "UPDATE-PACKAGE"
-    ok "Update package"
-    install_packages gum fzf usbutils less curl
+    if command -v fwupdmgr > /dev/null; then
+        firmware_updates
+    fi
+    section "MENU-TOOLS"
+    task_menu_tools || status=1
+    return "$status"
 }
 
 task_usb_keys() {
@@ -204,130 +396,82 @@ task_usb_keys() {
     select_usbs || true
 }
 
-# Run a setup script: task_setup <script> [arg...]
+# Run a setup: task_setup <id> [<do>]
 task_setup() {
-    bash "$@"
+    local script
+
+    script="$SCRIPT_DIR/$(setup_dir "$1")/launch.sh"
+    if [[ -n "${2:-}" ]]; then
+        bash "$script" --do "$2"
+    else
+        bash "$script"
+    fi
 }
 
-# Run a setup needing a main usb key: without one plugged, propose to choose them now (or only deactivate)
+# Run a setup needing a main usb key (pam, lock, intruder): task_usb_setup <id> <do>
+# A deactivation works without key; an activation without a main key plugged proposes to choose the keys first
 task_usb_setup() {
-    local script="$1"
+    local id="$1"
+    local action="$2"
     local choice
 
     load_usbs
-    if ! usbs_any_plugged "$MAIN_USBS"; then
-        choice=$(ask_choose "$TASK_NAME needs a main usb key:" \
-            "Choose the usb keys now" "Deactivation only") || choice="Cancel"
-        case "$choice" in
-            "Choose the usb keys now")
-                section "USB-KEYS"
-                if ! select_usbs; then
-                    skipped "$TASK_NAME (no usb key)"
-                    return 0
-                fi
-                load_usbs
-                section "$TASK_NAME"
-                ;;
-            "Deactivation only")
-                info "No usb key: deactivation only"
-                ;;
-            *)
-                skipped "$TASK_NAME (no usb key)"
-                return 0
-                ;;
-        esac
+    if [[ "$action" != "Deactivate" && "$action" != *-off ]] && ! usbs_any_plugged "$MAIN_USBS"; then
+        choice=$(ask_choose "$TASK_NAME needs a main usb key plugged:" "Choose the usb keys now") || choice="Cancel"
+        if [[ "$choice" == "Cancel" ]]; then
+            skipped "$TASK_NAME (no main usb key)"
+            return 0
+        fi
+        section "USB-KEYS"
+        if ! select_usbs; then
+            skipped "$TASK_NAME (no main usb key)"
+            return 0
+        fi
+        load_usbs
+        if ! usbs_any_plugged "$MAIN_USBS"; then
+            failed "No main usb key plugged: plug one of them and run it again"
+            return 1
+        fi
+        section "$(main_label "$id")"
     fi
-    bash "$script" "$MAIN_USBS" "$CANCEL_USBS"
+    bash "$SCRIPT_DIR/$(setup_dir "$id")/launch.sh" --do "$action" "$MAIN_USBS" "$CANCEL_USBS"
 }
 
-# =========================
-# Menu
-# =========================
-# Print the menu entries (one per line), they depend on the selected usb
-# While a task runs the list is locked: one line, the output is on the right (questions excepted)
-menu_entries() {
-    local usb_state=""
-    local -a task=()
+# Set TASK_KEY (log / status files: the setup id), TASK_NAME and TASK_CMD of an entry: task_of <level> <id> <label>
+# return 1 for an entry that runs nothing
+task_of() {
+    local level="$1"
+    local id="$2"
+    local action=""
 
-    read -r -a task <<< "$(running_task)" || true
-    if [[ ${#task[@]} -gt 0 ]]; then
-        echo "${YELLOW}${BOLD}Running: ${task[2]}${RESET} ${GREY}(output on the right)${RESET}"
-        return 0
+    if [[ "$level" != "main" ]]; then
+        action="$id"
+        id="$level"
     fi
-    local usb_keys="${GREY}(optional, not set)${RESET}"
-
-    load_usbs
-    if ! usbs_any_plugged "$MAIN_USBS"; then
-        usb_state=" ${YELLOW}(usb key needed)${RESET}"
-    fi
-    if [[ -n "$MAIN_USBS" ]]; then
-        usb_keys="${GREY}(main: $MAIN_USBS, cancel: ${CANCEL_USBS:-none})${RESET}"
-    fi
-    printf '%s\n' \
-        "System Update" \
-        "Usb Keys $usb_keys" \
-        "Pam Usb$usb_state" \
-        "Usb Lock & Power Shutdown$usb_state" \
-        "Screen Of Intruder$usb_state" \
-        "Dotfile" \
-        "Package & App" \
-        "Custom Package & Binary" \
-        "AI" \
-        "N8n" \
-        "Git" \
-        "Grub & Plymouth" \
-        "Wayland" \
-        "Quit"
-}
-
-# Entry of index <n> (0 = first, index given by fzf)
-entry_at() {
-    menu_entries | sed -n "$(($1 + 1))p"
-}
-
-# Name of the log / status files of an entry ("Pam Usb (usb key needed)" -> Pam_Usb)
-entry_key() {
-    local name
-
-    name=$(sed 's/\x1b\[[0-9;]*m//g' <<< "$1")
-    name="${name%% (*}"
-
-    echo "${name//[^A-Za-z0-9]/_}"
-}
-
-# Set TASK_NAME and TASK_CMD (function + arguments) of an entry, return 1 for Quit
-entry_task() {
-    load_usbs
-    case "$1" in
-        "System Update") TASK_NAME="SYSTEM-UPDATE"; TASK_CMD=(task_update) ;;
-        "Usb Keys"*) TASK_NAME="USB-KEYS"; TASK_CMD=(task_usb_keys) ;;
-        "Pam Usb"*) TASK_NAME="PAM-USB"; TASK_CMD=(task_usb_setup "$SCRIPT_DIR/pam_usb/launch.sh") ;;
-        "Usb Lock & Power Shutdown"*) TASK_NAME="USB_LOCK-POWER_SHUTDOWN"
-            TASK_CMD=(task_usb_setup "$SCRIPT_DIR/usb_lock_and_power_shutdown/launch.sh") ;;
-        "Screen Of Intruder"*) TASK_NAME="TAKE-SCREEN-OF-INTRUDER"
-            TASK_CMD=(task_usb_setup "$SCRIPT_DIR/take_screen_of_intruder/launch.sh") ;;
-        "Dotfile") TASK_NAME="DOTFILE"; TASK_CMD=(task_setup "$SCRIPT_DIR/dotfile/launch.sh") ;;
-        "Package & App") TASK_NAME="PACKAGE-APP"; TASK_CMD=(task_setup "$SCRIPT_DIR/package_app/launch.sh") ;;
-        "Custom Package & Binary") TASK_NAME="CUSTOM-PACKAGE"; TASK_CMD=(task_setup "$SCRIPT_DIR/custom_package/launch.sh") ;;
-        "AI") TASK_NAME="AI"; TASK_CMD=(task_setup "$SCRIPT_DIR/ai/launch.sh") ;;
-        "N8n") TASK_NAME="N8N"; TASK_CMD=(task_setup "$SCRIPT_DIR/n8n/launch.sh") ;;
-        "Git") TASK_NAME="GIT"; TASK_CMD=(task_setup "$SCRIPT_DIR/git/launch.sh") ;;
-        "Grub & Plymouth") TASK_NAME="GRUB-PLYMOUTH"; TASK_CMD=(task_setup "$SCRIPT_DIR/grub_plymouth/launch.sh") ;;
-        "Wayland") TASK_NAME="WAYLAND"; TASK_CMD=(task_setup "$SCRIPT_DIR/wayland/launch.sh") ;;
-        *) return 1 ;;
+    TASK_KEY="$id"
+    TASK_NAME="$(main_label "$id")${action:+ › $3}"
+    case "$id" in
+        update) TASK_CMD=(task_update) ;;
+        keys) TASK_CMD=(task_usb_keys) ;;
+        pam|lock|intruder) TASK_CMD=(task_usb_setup "$id" "$action") ;;
+        quit|back|"") return 1 ;;
+        *) TASK_CMD=(task_setup "$id" "$action") ;;
     esac
 }
 
 # Run a task in the background: everything (questions excepted) goes to <key>.log, the result to <key>.status
+# run_task <level> <index>, the cursor is put back on the entry at the end
 run_task() {
-    local entry="$1"
-    local key
+    local level="$1"
+    local index="$2"
+    local action
+    local label
     local status=0
 
-    entry_task "$entry" || return 0
-    key=$(entry_key "$entry")
-    export DUMP_LOG="$DUMP_STATE_DIR/$key.log"
-    echo "$$ $key $TASK_NAME" > "$RUNNING_FILE"
+    IFS='|' read -r action _ label <<< "$(entry_at "$level" "$index")"
+    task_of "$level" "$action" "$label" || return 0
+    export DUMP_LOG="$DUMP_STATE_DIR/$TASK_KEY.log"
+    echo "$$ $TASK_KEY $index $TASK_NAME" > "$RUNNING_FILE"
     fzf_post "$MENU_ACTIONS"
     {
         "${TASK_CMD[@]}" || status=1
@@ -339,41 +483,134 @@ run_task() {
         fi
     } > "$DUMP_LOG" 2>&1 < /dev/null
     if [[ "$status" -eq 0 ]]; then
-        echo "OK $TASK_NAME $(date +%H:%M:%S)" > "$DUMP_STATE_DIR/$key.status"
+        echo "OK $TASK_NAME $(date +%H:%M:%S)" > "$DUMP_STATE_DIR/$TASK_KEY.status"
     else
-        echo "FAILED $TASK_NAME $(date +%H:%M:%S)" > "$DUMP_STATE_DIR/$key.status"
+        echo "FAILED $TASK_NAME $(date +%H:%M:%S)" > "$DUMP_STATE_DIR/$TASK_KEY.status"
     fi
-    echo "$key" > "$DUMP_STATE_DIR/last"
+    echo "$TASK_KEY" > "$DUMP_STATE_DIR/last"
     rm -f "$RUNNING_FILE"
-    fzf_post "$MENU_ACTIONS+first"
+    status_reset
+    fzf_post "$MENU_ACTIONS+pos($((index + 1)))"
 }
 
-# Colored result of a status file: "✔ NAME 12:00:00" / "✘ NAME 12:00:00"
+# =========================
+# Menu
+# =========================
+# Icon of a kind of entry (📂 sub-menu, ➜ option, ⚙️ runs, ↩️ back, 🚪 quit), followed by its space
+entry_icon() {
+    case "$1" in
+        menu) printf '%s' "📂 " ;;
+        option) printf '%s' "${YELLOW}${BOLD}➜${RESET}  " ;;
+        run) printf '%s' "⚙️ " ;;
+        back) printf '%s' "↩️ " ;;
+        quit) printf '%s' "🚪 " ;;
+    esac
+}
+
+# Print the entries of the current menu (one per line) with the state of each setup / action
+# While a task runs the list is locked: one line, the output is on the right (questions excepted)
+menu_entries() {
+    local pid=""
+    local name=""
+    local level
+    local item
+    local id
+    local kind
+    local label
+    local state
+    local width=0
+    local -a items=()
+
+    read -r pid _ _ name <<< "$(running_task)" || true
+    if [[ -n "$pid" ]]; then
+        echo "${YELLOW}${BOLD}⏳ Running: $name${RESET} ${GREY}(output on the right, ctrl-c stops it)${RESET}"
+        return 0
+    fi
+    level=$(level)
+    if [[ "$level" == "main" ]]; then
+        items=("${MAIN_ITEMS[@]}")
+    else
+        mapfile -t items < <(sub_entries "$level")
+    fi
+    for item in "${items[@]}"; do
+        label="${item##*|}"
+        if [[ ${#label} -gt "$width" ]]; then
+            width=${#label}
+        fi
+    done
+    for item in "${items[@]}"; do
+        IFS='|' read -r id kind label <<< "$item"
+        state=""
+        if [[ "$level" == "main" && "$kind" != "quit" ]]; then
+            state=$(status_of "$id")
+        elif [[ "$level" != "main" && "$kind" == "run" ]]; then
+            state=$(sub_note "$level" "$id")
+        fi
+        if [[ -n "$state" ]]; then
+            printf '%s%-*s  %s\n' "$(entry_icon "$kind")" "$width" "$label" "$(status_text "$state")"
+        else
+            echo "$(entry_icon "$kind")$label"
+        fi
+    done
+}
+
+# Colored result of a status file: "✔ NAME 12:00:00" / "✘ NAME 12:00:00" / "■ NAME 12:00:00 (stopped)"
 status_line() {
     local result
     local rest
 
     read -r result rest < "$1"
-    if [[ "$result" == "OK" ]]; then
-        echo "${GREEN}${BOLD}✔${RESET} $rest"
-    else
-        echo "${RED}${BOLD}✘${RESET} $rest"
-    fi
+    case "$result" in
+        OK) echo "${GREEN}${BOLD}✔${RESET} $rest" ;;
+        CANCELLED) echo "${YELLOW}${BOLD}■${RESET} $rest ${GREY}(stopped)${RESET}" ;;
+        *) echo "${RED}${BOLD}✘${RESET} $rest" ;;
+    esac
 }
 
 menu_header() {
-    local -a task=()
+    local pid=""
+    local name=""
+    local level
+    local armed_level=""
+    local armed_index=""
+    local label
     local last
 
-    read -r -a task <<< "$(running_task)" || true
-    echo "${GREY}enter run • ctrl-l output • esc quit${RESET}"
-    if [[ ${#task[@]} -gt 0 ]]; then
-        echo "${YELLOW}${BOLD}⏳ Running: ${task[2]}${RESET}"
+    read -r pid _ _ name <<< "$(running_task)" || true
+    level=$(level)
+    echo "${GREY}📂 menu • ${YELLOW}➜${GREY} option • ⚙️ runs (enter twice)${RESET}"
+    if [[ -n "$pid" ]]; then
+        echo "${GREY}ctrl-c stop the run • ctrl-l whole output${RESET}"
+        echo "${YELLOW}${BOLD}⏳ Running: $name${RESET}"
+        return 0
+    fi
+    if [[ "$level" == "main" ]]; then
+        echo "${GREY}enter open / run • esc quit • ctrl-l whole output${RESET}"
+    else
+        echo "${GREY}enter run • esc back • ctrl-l whole output${RESET}"
+    fi
+    if [[ -f "$ARMED_FILE" ]]; then
+        read -r armed_level armed_index < "$ARMED_FILE" || true
+        label=$(entry_at "$armed_level" "$armed_index" | cut -d '|' -f 3)
+        echo "${YELLOW}${BOLD}⚙️  Press enter again to run: $label${RESET} ${GREY}(move / esc: cancel)${RESET}"
     elif [[ -f "$DUMP_STATE_DIR/last" ]]; then
         last=$(cat "$DUMP_STATE_DIR/last")
         echo "Last: $(status_line "$DUMP_STATE_DIR/$last.status")"
     else
         echo "${GREY}No setup run yet${RESET}"
+    fi
+}
+
+menu_prompt() {
+    local level
+
+    level=$(level)
+    if [[ -n "$(running_task)" ]]; then
+        echo "Running ❯ "
+    elif [[ "$level" == "main" ]]; then
+        echo "Setup ❯ "
+    else
+        echo "$(main_label "$level") ❯ "
     fi
 }
 
@@ -450,12 +687,10 @@ render_log() {
     '
 }
 
-# Title of a task in the describe.sh style ("System_Update" -> System Update)
+# Title of a task in the describe.sh style
 task_title() {
-    local title="${1//_/ }"
-
-    echo "${BOLD}${MAGENTA}$title${RESET}"
-    echo "${GREY}$(printf '─%.0s' $(seq 1 ${#title}))${RESET}"
+    echo "${BOLD}${MAGENTA}$1${RESET}"
+    echo "${GREY}$(repeat "─" ${#1})${RESET}"
 }
 
 # Sub-title of the output: "<label> ─────────"
@@ -464,7 +699,7 @@ output_title() {
 
     plain=$(sed 's/\x1b\[[0-9;]*m//g' <<< "$1")
     echo
-    echo "$1 ${GREY}$(printf '─%.0s' $(seq 1 $((${FZF_PREVIEW_COLUMNS:-80} - ${#plain} - 2))))${RESET}"
+    echo "$1 ${GREY}$(repeat "─" $((${FZF_PREVIEW_COLUMNS:-80} - ${#plain} - 2)))${RESET}"
 }
 
 # Output of a task: live while it runs (until the task ends), folded or whole (ctrl-l) when finished
@@ -484,45 +719,93 @@ show_output() {
 }
 
 preview_entry() {
-    local entry="$1"
-    local key
-    local -a task=()
+    local index="$1"
+    local pid=""
+    local key=""
+    local name=""
+    local level
+    local id
+    local kind
+    local label
+    local setup
+    local describe_key
+    local state=""
 
-    read -r -a task <<< "$(running_task)" || true
+    read -r pid key _ name <<< "$(running_task)" || true
     # A question is asked: output of the task asking it
-    if [[ "$(mode)" == "answer" && ${#task[@]} -gt 0 ]]; then
-        task_title "${task[1]}"
+    if [[ "$(mode)" == "answer" && -n "$pid" ]]; then
+        task_title "$name"
         output_title "${MAGENTA}${BOLD}❯${RESET} ${BOLD}Waiting for your answer${RESET} ${GREY}(list on the left)${RESET}"
-        render_log full < "$DUMP_STATE_DIR/${task[1]}.log"
+        render_log full < "$DUMP_STATE_DIR/$key.log"
         return 0
     fi
     # A task runs (list locked): its live output
-    if [[ ${#task[@]} -gt 0 ]]; then
-        task_title "${task[1]}"
-        output_title "${YELLOW}${BOLD}⏳ Running${RESET}"
-        show_output "${task[1]}" "${task[0]}"
+    if [[ -n "$pid" ]]; then
+        task_title "$name"
+        output_title "${YELLOW}${BOLD}⏳ Running${RESET} ${GREY}(ctrl-c stops it)${RESET}"
+        show_output "$key" "$pid"
         return 0
     fi
-    key=$(entry_key "$entry")
-    bash "$SCRIPT_DIR/describe.sh" "$entry"
-    if [[ -f "$DUMP_STATE_DIR/$key.status" ]]; then
-        output_title "${BOLD}Last run${RESET} $(status_line "$DUMP_STATE_DIR/$key.status")"
-        show_output "$key" ""
+    level=$(level)
+    IFS='|' read -r id kind label <<< "$(entry_at "$level" "$index")"
+    [[ -n "${id:-}" ]] || return 0
+    if [[ "$level" == "main" ]]; then
+        setup="$id"
+        describe_key="$id"
+        if [[ "$kind" != "quit" ]]; then
+            state=$(status_of "$id")
+        fi
+    else
+        setup="$level"
+        describe_key="$level/$id"
+        if [[ "$kind" == "back" ]]; then
+            describe_key="back"
+        else
+            state=$(sub_note "$level" "$id")
+        fi
+    fi
+    bash "$SCRIPT_DIR/describe.sh" "$describe_key" "$([[ "$level" != "main" ]] && echo "$label")"
+    if [[ -n "$state" ]]; then
+        output_title "${BOLD}Now${RESET}"
+        echo "  $(status_text "$state")"
+    fi
+    if [[ "$kind" != "back" && "$kind" != "quit" && -f "$DUMP_STATE_DIR/$setup.status" ]]; then
+        output_title "${BOLD}Last run${RESET} $(status_line "$DUMP_STATE_DIR/$setup.status")"
+        show_output "$setup" ""
     fi
 }
 
-# Actions putting the list back (menu, or the locked running line) after a question / a task change
-MENU_ACTIONS="reload-sync(bash $SELF_Q --entries)+transform-prompt(bash $SELF_Q --prompt)+transform-header(bash $SELF_Q --header)"
-MENU_ACTIONS+="+transform(bash $SELF_Q --input)"
+# Actions putting the list back (menu, sub-menu, or the locked running line) after a question / a task change
+MENU_ACTIONS="reload-sync(bash $SELF_Q --entries)+transform-prompt(bash $SELF_Q --prompt)"
+MENU_ACTIONS+="+transform-header(bash $SELF_Q --header)+transform(bash $SELF_Q --input)"
 MENU_ACTIONS+="+clear-query+deselect-all+refresh-preview"
 
-# Enter: validate the question, or run the entry
+# Run an entry in the background (setsid: own process group, stopped by ctrl-c): start_task <level> <index>
+start_task() {
+    rm -f "$ARMED_FILE"
+    setsid bash "$SELF" --task "$1" "$2" > /dev/null 2>&1 < /dev/null &
+    echo "transform-header(bash $SELF_Q --header)+refresh-preview"
+}
+
+# Back from a sub-menu to the main menu, on the entry it was opened from
+back_to_main() {
+    local pos
+
+    pos=$(cat "$MAIN_POS_FILE" 2> /dev/null || echo 0)
+    rm -f "$ARMED_FILE"
+    echo "main" > "$LEVEL_FILE"
+    echo "$MENU_ACTIONS+pos($((pos + 1)))"
+}
+
+# Enter: validate the question, or open / run the entry
 action_enter() {
     local index="$1"
     local selected_file="$2"
     local query="$3"
     local dir="$DUMP_STATE_DIR/ask"
-    local entry
+    local level
+    local id
+    local kind
 
     if [[ "$(mode)" == "answer" ]]; then
         case "$(cat "$dir/kind")" in
@@ -547,26 +830,86 @@ action_enter() {
         echo "ignore"
         return 0
     fi
-    entry=$(entry_at "$index")
-    if [[ "$entry" == "Quit" ]]; then
-        action_escape
-        return 0
-    fi
-    setsid bash "$SELF" --task "$index" > /dev/null 2>&1 < /dev/null &
-    echo "refresh-preview"
+    level=$(level)
+    IFS='|' read -r id kind _ <<< "$(entry_at "$level" "$index")"
+    case "${kind:-}" in
+        menu)
+            rm -f "$ARMED_FILE"
+            echo "$index" > "$MAIN_POS_FILE"
+            echo "$id" > "$LEVEL_FILE"
+            echo "$MENU_ACTIONS+first"
+            ;;
+        back) back_to_main ;;
+        quit) echo "abort" ;;
+        option) start_task "$level" "$index" ;;
+        run)
+            # Enter twice: the first one only asks for the confirmation (header)
+            if [[ "$(cat "$ARMED_FILE" 2> /dev/null)" == "$level $index" ]]; then
+                start_task "$level" "$index"
+            else
+                echo "$level $index" > "$ARMED_FILE"
+                echo "transform-header(bash $SELF_Q --header)"
+            fi
+            ;;
+        *) echo "ignore" ;;
+    esac
 }
 
-# Esc: cancel the question, or quit (not while a setup runs)
+# Esc: cancel the question / the armed run, back to the main menu, or quit (not while a setup runs)
 action_escape() {
     if [[ "$(mode)" == "answer" ]]; then
         echo "menu" > "$MODE_FILE"
         echo "cancel" > "$DUMP_STATE_DIR/ask/status"
         echo "$MENU_ACTIONS"
     elif [[ -n "$(running_task)" ]]; then
-        echo "transform-header(bash $SELF_Q --header; echo '${RED}A setup is running: quit after its end${RESET}')"
+        echo "transform-header(bash $SELF_Q --header; echo '${RED}A setup is running: ctrl-c stops it${RESET}')"
+    elif [[ -f "$ARMED_FILE" ]]; then
+        rm -f "$ARMED_FILE"
+        echo "transform-header(bash $SELF_Q --header)"
+    elif [[ "$(level)" != "main" ]]; then
+        back_to_main
     else
         echo "abort"
     fi
+}
+
+# The cursor moved: the armed run (enter pressed once) is cancelled
+action_focus() {
+    if [[ -f "$ARMED_FILE" && "$(cat "$ARMED_FILE")" != "$(level) $1" ]]; then
+        rm -f "$ARMED_FILE"
+        echo "transform-header(bash $SELF_Q --header)"
+    fi
+}
+
+# Ctrl-c: stop the running setup (its whole process group), or quit
+action_interrupt() {
+    local pid=""
+    local key=""
+    local index=""
+    local name=""
+    local i
+
+    read -r pid key index name <<< "$(running_task)" || true
+    if [[ -z "$pid" ]]; then
+        echo "abort"
+        return 0
+    fi
+    kill -TERM -- "-$pid" 2> /dev/null || true
+    for ((i = 0; i < 20; i++)); do
+        kill -0 -- "-$pid" 2> /dev/null || break
+        sleep 0.1
+    done
+    kill -KILL -- "-$pid" 2> /dev/null || true
+    {
+        echo
+        skipped "$name stopped (ctrl-c)"
+    } >> "$DUMP_STATE_DIR/$key.log" 2>&1
+    echo "CANCELLED $name $(date +%H:%M:%S)" > "$DUMP_STATE_DIR/$key.status"
+    echo "$key" > "$DUMP_STATE_DIR/last"
+    rm -f "$RUNNING_FILE" "$ARMED_FILE"
+    echo "menu" > "$MODE_FILE"
+    status_reset
+    echo "$MENU_ACTIONS+pos($((index + 1)))"
 }
 
 # =========================
@@ -582,47 +925,82 @@ BANNER=(
 )
 BANNER_WIDTH=63
 LOADING_LOG_WIDTH=90  # Max width of the logs under the title
-PRESS_SHADES=(245 244 243 242 241 240 240 241 242 243 244 245 245) # Greys of the "press any key" (light -> dark -> light)
+PRESS_SHADES=(245 244 243 242 241 240 240 241 242 243 244 245 245) # Greys of the prompts (light -> dark -> light)
 PRESS_SHADE_DELAY=0.12 # Seconds per shade
+PRESSED_KEY=""
 
 # Print <text> (display width <width>) centered on <columns>
 center_on() {
     printf '%*s%s\n' $((($1 - $2) / 2)) "" "$3"
 }
 
-# End of the logs, in their style (bullet line, then a grey "Press any key to continue..."), waits a key
-# press_any_key <margin> <result line>
-press_any_key() {
+# Grey breathing prompt (rewritten in place) until a key, the key in PRESSED_KEY: wait_key <margin> <text>
+wait_key() {
     local margin="$1"
-    local result="$2"
-    local key
+    local text="$2"
     local shade
 
-    # Keys typed during the loading don't count
-    while read -rsn 1 -t 0.01 key < /dev/tty; do :; done
-    echo "$margin  $result"
-    # Light blink: the grey breathes between a few shades (256 colors), rewritten in place until a key
+    # Keys typed before don't count
+    while read -rsn 1 -t 0.01 _ < /dev/tty; do :; done
+    PRESSED_KEY=""
     while true; do
         for shade in "${PRESS_SHADES[@]}"; do
-            printf '\r%s  \033[38;5;%sm%s%s' "$margin" "$shade" "Press any key to continue..." "$RESET"
-            if read -rsn 1 -t "$PRESS_SHADE_DELAY" key < /dev/tty; then
+            printf '\r%s  \033[38;5;%sm%s%s' "$margin" "$shade" "$text" "$RESET"
+            if IFS= read -rsn 1 -t "$PRESS_SHADE_DELAY" PRESSED_KEY < /dev/tty; then
+                # The rest of a key sequence (arrows...) doesn't go to the menu
+                while read -rsn 1 -t 0.05 _ < /dev/tty; do :; done
+                printf '\r\033[K'
                 return 0
             fi
         done
     done
 }
 
-# Fixed centered title at the top, the update logs scroll below it (terminal scroll region)
+# Run a task with its logs in the scroll region: run_logged <margin> <width> <task function>
+# its log / status are the ones of the System Update entry, return the status of the task
+run_logged() {
+    local margin="$1"
+    local width="$2"
+    local log="$DUMP_STATE_DIR/update.log"
+    local status
+
+    # In the background + wait: a signal (kill...) is handled at once, not after the end of the task
+    {
+        (
+            export DUMP_LOG="$log"
+            "$3" 2>&1
+            echo "$?" > "$DUMP_STATE_DIR/update_status"
+        ) < /dev/null | tee -a "$log" | RENDER_WIDTH="$width" RENDER_MARGIN="$margin" render_log full
+    } &
+    wait "$!" || true
+    status=$(cat "$DUMP_STATE_DIR/update_status" 2> /dev/null || echo 1)
+    if [[ "$status" -eq 0 ]]; then
+        echo "OK System Update $(date +%H:%M:%S)" > "$DUMP_STATE_DIR/update.status"
+    else
+        echo "FAILED System Update $(date +%H:%M:%S)" > "$DUMP_STATE_DIR/update.status"
+    fi
+    echo "update" > "$DUMP_STATE_DIR/last"
+    return "$status"
+}
+
+# Fixed centered title at the top (+ the last update), the logs scroll below it (terminal scroll region)
+# loading_screen ask | update | tools
+#   ask     S: the system update, any other key: the menu
+#   update  the system update at once
+#   tools   only the missing tools of the menu
 loading_screen() {
+    local mode="$1"
     local columns
     local lines
     local top
     local width
-    local log="$DUMP_STATE_DIR/System_Update.log"
-    local status=0
     local line
     local subtitle
     local margin
+    local updated
+    local ran=false
+    local status=0
+    local warm_pid=""
 
     columns=$(tput cols)
     lines=$(tput lines)
@@ -638,34 +1016,48 @@ loading_screen() {
     done
     subtitle="Linux dump script ($OS_NAME) - by Tsukini"
     center_on "$columns" "${#subtitle}" "${GREY}$subtitle${RESET}"
+    updated="Last system update: $(last_update_text)"
+    center_on "$columns" "${#updated}" "${GREY}$updated${RESET}"
     echo
     center_on "$columns" "$width" "${GREY}$(repeat "─" "$width")${RESET}"
-    top=$((${#BANNER[@]} + 5))
+    top=$((${#BANNER[@]} + 6))
     printf '\033[%d;%dr' "$((top + 1))" "$lines"
     tput cup "$top" 0
 
-    # The menu needs fzf (+ curl for its API): installed with the update
-    # In the background + wait: a signal (kill...) is handled at once, not after the end of the update
-    {
-        (
-            export DUMP_LOG="$log"
-            task_update 2>&1
-            echo "$?" > "$DUMP_STATE_DIR/update_status"
-        ) < /dev/null | tee "$log" | RENDER_WIDTH="$width" RENDER_MARGIN="$margin" render_log full
-    } &
-    wait "$!" || true
-    status=$(cat "$DUMP_STATE_DIR/update_status" 2> /dev/null || echo 1)
-    if [[ "$status" -ne 0 ]] || ! command -v fzf > /dev/null; then
-        echo "FAILED SYSTEM-UPDATE $(date +%H:%M:%S)" > "$DUMP_STATE_DIR/System_Update.status"
-        press_any_key "$margin" "${RED}${BOLD}✘${RESET} Update failed ${GREY}(details in System Update)${RESET}"
-    else
-        echo "OK SYSTEM-UPDATE $(date +%H:%M:%S)" > "$DUMP_STATE_DIR/System_Update.status"
-        press_any_key "$margin" "${GREEN}✔${RESET} Ready"
+    # The menu can't open without its tools: installed first
+    if ! menu_tools_ok; then
+        ran=true
+        run_logged "$margin" "$width" task_menu_tools || status=1
     fi
-    echo "System_Update" > "$DUMP_STATE_DIR/last"
+    if [[ "$mode" == "ask" && "$status" -eq 0 ]]; then
+        # The states of the menu are computed meanwhile
+        (for id in "${STATUS_IDS[@]}"; do status_of "$id" > /dev/null 2>&1 || true; done) &
+        warm_pid=$!
+        wait_key "$margin" "Press S to update the system • any other key: menu"
+        if [[ "${PRESSED_KEY,,}" == "s" ]]; then
+            mode="update"
+        fi
+    fi
+    if [[ "$mode" == "update" ]]; then
+        ran=true
+        run_logged "$margin" "$width" task_update || status=1
+        if [[ -n "$warm_pid" ]]; then
+            wait "$warm_pid" 2> /dev/null || true
+        fi
+        status_reset
+    fi
+    if [[ "$ran" == true ]]; then
+        echo
+        if [[ "$status" -ne 0 ]] || ! menu_tools_ok; then
+            echo "$margin  ${RED}${BOLD}✘${RESET} Failed ${GREY}(details in System Update)${RESET}"
+        else
+            echo "$margin  ${GREEN}✔${RESET} Ready"
+        fi
+        wait_key "$margin" "Press any key to continue..."
+    fi
     restore_terminal
-    if ! command -v fzf > /dev/null; then
-        failed "fzf is missing: the menu can't be opened"
+    if ! menu_tools_ok; then
+        failed "The tools of the menu are missing (fzf >= $FZF_MIN_VERSION, gum, curl, gawk, lsusb, less): it can't open"
         exit 1
     fi
 }
@@ -676,16 +1068,16 @@ loading_screen() {
 case "${1:-}" in
     --entries) menu_entries; exit 0 ;;
     --header) menu_header; exit 0 ;;
-    --prompt)
-        if [[ -n "$(running_task)" ]]; then echo "Running ❯ "; else echo "Setup ❯ "; fi
-        exit 0 ;;
+    --prompt) menu_prompt; exit 0 ;;
     --input)
         # No typing while the list is locked (a question shows it again, see utils.sh menu_ask)
         if [[ -n "$(running_task)" ]]; then echo "hide-input+disable-search"; else echo "show-input+enable-search"; fi
         exit 0 ;;
-    --preview) preview_entry "$(entry_at "$2")"; exit 0 ;;
-    --action) action_enter "$2" "$3" "${4:-}"; exit 0 ;;
+    --preview) preview_entry "${2:-}"; exit 0 ;;
+    --action) action_enter "${2:-}" "${3:-}" "${4:-}"; exit 0 ;;
     --escape) action_escape; exit 0 ;;
+    --focus) action_focus "${2:-}"; exit 0 ;;
+    --interrupt) action_interrupt; exit 0 ;;
     --toggle-log)
         if [[ -f "$DUMP_STATE_DIR/full_log" ]]; then
             rm -f "$DUMP_STATE_DIR/full_log"
@@ -693,14 +1085,53 @@ case "${1:-}" in
             touch "$DUMP_STATE_DIR/full_log"
         fi
         exit 0 ;;
-    --task) run_task "$(entry_at "$2")"; exit 0 ;;
+    --task) run_task "$2" "$3"; exit 0 ;;
 esac
 
 # =========================
 # Program
 # =========================
+usage() {
+    local ids=""
+    local item
+
+    for item in "${MAIN_ITEMS[@]}"; do
+        if [[ "${item%%|*}" != "update" && "${item%%|*}" != "quit" ]]; then
+            ids+="${ids:+, }${item%%|*}"
+        fi
+    done
+    echo "Usage: dump [update | status | <setup>]"
+    echo "  (nothing)  the menu (S on the loading screen: system update)"
+    echo "  update     system update, then the menu"
+    echo "  status     state of every setup (nothing is run)"
+    echo "  <setup>    the menu opened on a setup: $ids (usb = keys, boot / plymouth = grub)"
+}
+
+START_MODE="ask"
+START_SETUP=""
+case "${1:-}" in
+    "") ;;
+    update) START_MODE="update" ;;
+    status) print_status; exit 0 ;;
+    help|-h|--help) usage; exit 0 ;;
+    *)
+        if ! START_SETUP=$(setup_alias "$1"); then
+            failed "Unknown setup '$1'"
+            usage
+            exit 1
+        fi
+        START_MODE="quiet"
+        ;;
+esac
+
 DUMP_STATE_DIR=$(mktemp -d)
 export DUMP_STATE_DIR
+USB_STATE_FILE="$DUMP_STATE_DIR/usb"
+RUNNING_FILE="$DUMP_STATE_DIR/running"
+MODE_FILE="$DUMP_STATE_DIR/mode"
+LEVEL_FILE="$DUMP_STATE_DIR/level"
+ARMED_FILE="$DUMP_STATE_DIR/armed"
+MAIN_POS_FILE="$DUMP_STATE_DIR/main_pos"
 # Put the terminal back as it was: scroll region, cursor, echo / line mode, colors
 # (restore_terminal full: also leave the alternate screen of a killed fzf)
 restore_terminal() {
@@ -729,8 +1160,8 @@ cleanup() {
     local child
 
     trap - EXIT INT TERM HUP
-    if [[ -f "$DUMP_STATE_DIR/running" ]]; then
-        read -r pid _ < "$DUMP_STATE_DIR/running" || true
+    if [[ -f "$RUNNING_FILE" ]]; then
+        read -r pid _ < "$RUNNING_FILE" || true
         kill -- "-$pid" 2> /dev/null || true
     fi
     for child in $(pgrep -P "$$"); do
@@ -744,18 +1175,38 @@ trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
 trap 'exit 129' HUP
-echo "menu" > "$DUMP_STATE_DIR/mode"
+echo "menu" > "$MODE_FILE"
+echo "main" > "$LEVEL_FILE"
 
-loading_screen
+start_pos=1
+if [[ -n "$START_SETUP" ]]; then
+    index=$(main_index "$START_SETUP")
+    if [[ "$(main_kind "$START_SETUP")" == "menu" ]]; then
+        echo "$index" > "$MAIN_POS_FILE"
+        echo "$START_SETUP" > "$LEVEL_FILE"
+    else
+        start_pos=$((index + 1))
+    fi
+fi
+if [[ "$START_MODE" != "quiet" ]]; then
+    loading_screen "$START_MODE"
+elif ! menu_tools_ok; then
+    loading_screen tools
+fi
+
+armed_q=$(printf '%q' "$ARMED_FILE")
 bash "$SELF" --entries | fzf --listen --no-sort --layout=reverse --height=100% --cycle --no-info --multi --ansi \
     --with-shell "bash -c" \
-    --border rounded --border-label " 🔻 FEDORA-DUMP 🔻 " --border-label-pos 0:bottom \
+    --border rounded --border-label " 🔻 ${OS_ID^^}-DUMP 🔻 " --border-label-pos 0:bottom \
     --header "$(bash "$SELF" --header)" --header-first \
-    --prompt "Setup ❯ " --pointer "👉" --marker "✔" \
+    --prompt "$(bash "$SELF" --prompt)" --pointer "👉" --marker "✔" \
     --preview "bash $SELF_Q --preview {n}" \
     --preview-window "right,60%,wrap-word,follow,border-rounded" --preview-wrap-sign "    " --preview-label " Details & output " \
+    --bind "start:pos($start_pos)" \
     --bind "enter:transform(bash $SELF_Q --action {n} {+f} {q})" \
     --bind "esc:transform(bash $SELF_Q --escape)" \
+    --bind "ctrl-c:transform(bash $SELF_Q --interrupt)" \
+    --bind "focus:transform([[ -f $armed_q ]] && bash $SELF_Q --focus {n} || true)" \
     --bind "ctrl-l:execute-silent(bash $SELF_Q --toggle-log)+refresh-preview" \
     --color "border:6,label:5:bold,preview-border:6,preview-label:6:bold,header:7,prompt:6,pointer:5,marker:5" \
     --color "hl:5,hl+:5,fg+:15:bold,bg+:236" \
