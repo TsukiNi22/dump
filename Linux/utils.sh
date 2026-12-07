@@ -115,9 +115,9 @@ in_menu() {
     [[ -n "${FZF_PORT:-}" && -n "${DUMP_STATE_DIR:-}" ]]
 }
 
-# Send actions to the fzf menu
+# Send actions to the fzf menu, never fails: a refresh not done (fzf closing, busy) must not stop the task asking it
 fzf_post() {
-    curl -s -XPOST "localhost:$FZF_PORT" -d "$1" > /dev/null
+    curl -s -XPOST "localhost:${FZF_PORT:-0}" -d "$1" > /dev/null || true
 }
 
 # Show a question in the menu and wait for its answer: menu_ask <kind> <header> <query> <actions> [option...]
@@ -306,7 +306,21 @@ pkg_name() {
         deb:openssh-clients) echo "openssh-client" ;;
         deb:grub2-tools) echo "grub-common" ;;
         deb:plymouth-system-theme) echo "plymouth-themes" ;;
+        deb:lua-devel) echo "liblua5.4-dev" ;;
+        deb:json-devel) echo "nlohmann-json3-dev" ;;
+        deb:cpp-httplib-devel) echo "libcpp-httplib-dev" ;;
+        deb:libsodium-devel) echo "libsodium-dev" ;;
+        deb:libconfig-devel) echo "libconfig++-dev" ;;
+        deb:ncurses-devel) echo "libncurses-dev" ;;
+        deb:qt6-qtbase-devel) echo "qt6-base-dev" ;;
+        deb:nmap-ncat) echo "ncat" ;;
+        deb:perf) echo "linux-perf" ;;
+        deb:rpm-build) echo "rpm" ;;
+        deb:createrepo_c) echo "createrepo-c" ;;
+        deb:java-25-openjdk-devel) echo "openjdk-25-jdk" ;;
+        deb:android-tools) echo "adb" ;;
         deb:util-linux-user|deb:dnf-plugins-core|deb:CSFML|deb:udisks-devel|deb:dracut|deb:grub2-common) ;;
+        deb:rpm-sign|deb:grubby) ;;
         deb:plymouth-scripts|deb:plymouth-plugin-script) ;;
         # arch-like
         arch:vim-enhanced) echo "vim" ;;
@@ -332,7 +346,18 @@ pkg_name() {
         arch:libevdev-devel) echo "libevdev" ;;
         arch:openssh-clients) echo "openssh" ;;
         arch:grub2-tools) echo "grub" ;;
+        arch:lua-devel) echo "lua" ;;
+        arch:json-devel) echo "nlohmann-json" ;;
+        arch:cpp-httplib-devel) echo "cpp-httplib" ;;
+        arch:libsodium-devel) echo "libsodium" ;;
+        arch:libconfig-devel) echo "libconfig" ;;
+        arch:ncurses-devel) echo "ncurses" ;;
+        arch:qt6-qtbase-devel) echo "qt6-base" ;;
+        arch:nmap-ncat) echo "nmap" ;; # ncat is in the nmap package
+        arch:rpm-build) echo "rpm-tools" ;;
+        arch:java-25-openjdk-devel) echo "jdk-openjdk" ;;
         arch:util-linux-user|arch:dnf-plugins-core|arch:CSFML-devel|arch:udisks-devel|arch:dracut) ;;
+        arch:rpm-sign|arch:createrepo_c|arch:grubby) ;;
         arch:grub2-common|arch:plymouth-scripts|arch:plymouth-plugin-script|arch:plymouth-system-theme) ;;
         arch:asciiquarium) ;; # AUR only
         *) echo "$1" ;;
@@ -350,12 +375,86 @@ pkg_available() {
     esac
 }
 
-# Update every installed package
+# Update every installed package (the time is kept for the "last update" of the loading screen)
 pkg_update() {
     case "$OS_FAMILY" in
         rpm) dnf update -y ;;
         deb) apt-get update && DEBIAN_FRONTEND=noninteractive apt-get -y upgrade ;;
         arch) pacman -Syu --noconfirm ;;
+    esac || return 1
+    command mkdir -p "$(dirname "$LAST_UPDATE_FILE")"
+    date +%s > "$LAST_UPDATE_FILE"
+}
+
+# Check that flatpak apps are installed
+has_flatpak_apps() {
+    command -v flatpak > /dev/null && [[ -n "$(flatpak list --app --columns=application 2> /dev/null)" ]]
+}
+
+flatpak_update() {
+    flatpak update -y --noninteractive
+}
+
+# Firmware updates of fwupd (LVFS): listed only, never installed here (a firmware update can need a reboot, the
+# charger plugged...)
+firmware_updates() {
+    local updates
+
+    fwupdmgr refresh --force < /dev/null > /dev/null 2>&1 || true
+    if updates=$(fwupdmgr get-updates --no-unreported-check < /dev/null 2> /dev/null); then
+        box_open "FIRMWARE-UPDATES"
+        echo "$updates"
+        box_close "FIRMWARE-UPDATES"
+        warning "Firmware updates available: install them with 'fwupdmgr update' (charger plugged)"
+    else
+        ok "No firmware update"
+    fi
+}
+
+# Time (epoch) of the last full update of the system (by the dump or by hand), empty when unknown
+last_update_epoch() {
+    local -a times=()
+    local date=""
+
+    if [[ -s "$LAST_UPDATE_FILE" ]]; then
+        times+=("$(cat "$LAST_UPDATE_FILE")")
+    fi
+    case "$OS_FAMILY" in
+        # Newest first: the first transaction of an update / upgrade
+        rpm) date=$(LC_ALL=C dnf history list 2> /dev/null | awk '
+            match($0, /[0-9]{4}-[0-9]{2}-[0-9]{2} [0-9]{2}:[0-9]{2}(:[0-9]{2})?/) {
+                if (substr($0, 1, RSTART) ~ /(up(date|grade)|distro-sync|system-upgrade)/) {
+                    print substr($0, RSTART, RLENGTH); exit
+                }
+            }') ;;
+        deb) date=$(awk '
+            /^Start-Date:/ { start = $2 " " $3 }
+            /^Commandline:/ && /(upgrade|dist-upgrade)/ { last = start }
+            END { print last }' /var/log/apt/history.log 2> /dev/null) ;;
+        arch) date=$(sed -n 's/^\[\([^]]*\)\] \[PACMAN\] starting full system upgrade$/\1/p' /var/log/pacman.log 2> /dev/null \
+            | tail -n 1) ;;
+    esac
+    if [[ -n "$date" ]]; then
+        times+=("$(date -d "$date" +%s 2> /dev/null || true)")
+    fi
+    printf '%s\n' "${times[@]}" | grep -E '^[0-9]+$' | sort -n | tail -n 1
+}
+
+# "today", "yesterday", "12 days ago" or "unknown"
+last_update_text() {
+    local epoch
+    local days
+
+    epoch=$(last_update_epoch)
+    if [[ -z "$epoch" ]]; then
+        echo "unknown"
+        return 0
+    fi
+    days=$(( ($(date +%s) - epoch) / 86400 ))
+    case "$days" in
+        0) echo "today" ;;
+        1) echo "yesterday" ;;
+        *) echo "$days days ago" ;;
     esac
 }
 
@@ -396,6 +495,29 @@ pkg_install() {
         deb) DEBIAN_FRONTEND=noninteractive apt-get install -y "${names[@]}" ;;
         arch) pacman -S --needed --noconfirm "${names[@]}" ;;
     esac
+}
+
+# Install the packages of the missing commands, return 1 when a command is still missing after:
+# ensure_commands <command>:<package>...
+ensure_commands() {
+    local pair
+    local -a missing=()
+
+    for pair in "$@"; do
+        if ! command -v "${pair%%:*}" > /dev/null; then
+            missing+=("${pair#*:}")
+        fi
+    done
+    if [[ ${#missing[@]} -eq 0 ]]; then
+        return 0
+    fi
+    install_packages "${missing[@]}" || return 1
+    for pair in "$@"; do
+        if ! command -v "${pair%%:*}" > /dev/null; then
+            failed "${pair%%:*} not found after the installation of ${pair#*:}"
+            return 1
+        fi
+    done
 }
 
 # Install packages inside a box, return 1 on failure
@@ -540,3 +662,4 @@ AI_UTILS_DIR="$USER_HOME/personal_delivery/other/ai-utils" # Clone of the Git se
 CHARM_KEY_URL="https://repo.charm.sh/apt/gpg.key"
 CHARM_REPO_URL="https://repo.charm.sh/apt/"
 AI_UTILS_SETUP_URL="https://raw.githubusercontent.com/$GITHUB_USER/ai-utils/main/setup.sh"
+LAST_UPDATE_FILE="/var/lib/dump/last_update" # Time (epoch) of the last update run by the dump
