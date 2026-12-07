@@ -393,6 +393,29 @@ alias lid_off='systemctl --user stop lid-on-holdoff.service 2> /dev/null; system
     systemd-inhibit --what=handle-lid-switch --mode=block --who=lid_off --why="Closing the lid only turns the screen off (lid_on to undo)" \
     zsh -fc "$(functions _lid_watch); _lid_watch" && echo "lid_off: closing the lid only turns the screen off (lid_on to undo)"'
 
+# reboot once to another system (UEFI BootNext: only the next boot goes to it, the boot order doesn't change)
+_boot_entries() {   # "<Boot number>  <label>" per UEFI entry
+    efibootmgr | awk -F '\t' '/^Boot[0-9A-Fa-f][0-9A-Fa-f][0-9A-Fa-f][0-9A-Fa-f]/ {
+        label = substr($1, 11); sub(/ +$/, "", label); print substr($1, 5, 4) "  " label }'
+}
+reboot_to() {   # usage: reboot_to <part of its name | Boot number>, alone: the entries
+    local -a found
+    if [[ -z $1 ]]; then
+        _boot_entries; echo "usage: reboot_to <part of a name | Boot number> (only the next boot goes to it)"; return 1
+    fi
+    # an exact name / number first, else the names containing it
+    found=(${(f)"$(_boot_entries | awk -v q="${1:l}" '{ n = tolower($1); l = tolower(substr($0, 7)) }
+        n == q || l == q { exact[++e] = $0 } index(l, q) { part[++p] = $0 }
+        END { if (e) for (i = 1; i <= e; i++) print exact[i]; else for (i = 1; i <= p; i++) print part[i] }')"})
+    if (( ${#found} != 1 )); then
+        (( ${#found} )) && printf '  %s\n' $found || _boot_entries
+        echo "reboot_to: ${#found} entries match '$1', give its Boot number"; return 1
+    fi
+    \sudo efibootmgr -q -n ${found[1]%% *} && echo "next boot: ${found[1]#*  }" && systemctl reboot
+}
+alias reboot_windows='reboot_to windows'
+alias reboot_bios='systemctl reboot --firmware-setup'   # firmware setup (BIOS / UEFI)
+
 
 # ===== School =====
 alias h='cd ~/delivery/year_1/B-MUL-100-BDX-1-1-myhunter-mathias.dumoulin/ && ./my_hunter -l 3 -d 2. && cd -'
@@ -621,20 +644,20 @@ EOF
     done
 }
 
-# ===== Zoxide (keep it the LAST thing of this file, or zoxide warns at each command) =====
-eval "$(zoxide init zsh)"
-
-# >>> tsukini-skills completion >>>
-# Added by the skills setup.sh (remove this block to disable it): completion of claude-cluster xstyle
-_ts_dir="${XDG_DATA_HOME:-$HOME/.local/share}/zsh/site-functions"
-(( ${fpath[(Ie)$_ts_dir]} )) || fpath=("$_ts_dir" $fpath)
+# >>> xsuite completion >>>
+# zsh completion of the xsuite tools installed in ~/.local (xcluster from its sources; the packages need none of this)
+_xs_dir="${XDG_DATA_HOME:-$HOME/.local/share}/zsh/site-functions"
+(( ${fpath[(Ie)$_xs_dir]} )) || fpath=("$_xs_dir" $fpath)
 if (( ${+functions[compdef]} )); then
     # compinit already done (oh-my-zsh, ...) -> only register the completions
-    for _ts_tool in claude-cluster xstyle; do
-        autoload -Uz "_$_ts_tool" && compdef "_$_ts_tool" "$_ts_tool"
+    for _xs_tool in xcluster xstyle; do
+        autoload -Uz "_$_xs_tool" && compdef "_$_xs_tool" "$_xs_tool"
     done
 else
     autoload -Uz compinit && compinit -i
 fi
-unset _ts_dir _ts_tool
-# <<< tsukini-skills completion <<<
+unset _xs_dir _xs_tool
+# <<< xsuite completion <<<
+
+# ===== Zoxide (keep it the LAST thing of this file, or zoxide warns at each command) =====
+eval "$(zoxide init zsh)"
