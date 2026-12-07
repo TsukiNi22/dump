@@ -1,5 +1,7 @@
 #!/bin/bash
-# Usage: sudo bash usb_lock_and_power_shutdown/launch.sh [<main usbs> [<cancel usbs>]] (lists: "<vendor-id>:<device-id>,...")
+# Usage: sudo bash usb_lock_and_power_shutdown/launch.sh [--do <action>] [<main usbs> [<cancel usbs>]]
+# (lists: "<vendor-id>:<device-id>,...", action asked when not given: lock-on, lock-off, power-on, power-off,
+# both-on, both-off)
 # Lock the session when the last main usb is removed and/or power off when the charger is unplugged
 # (nothing happens while a cancel usb is plugged)
 set -euo pipefail
@@ -7,6 +9,11 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 source "$SCRIPT_DIR/../utils.sh"
 
+DO=""
+if [[ "${1:-}" == "--do" ]]; then
+    DO="${2:-}"
+    shift 2
+fi
 MAIN_USBS="${1:-}"
 CANCEL_USBS="${2:-}"
 USB_RULE="/etc/udev/rules.d/80-usb-lock.rules"
@@ -29,7 +36,21 @@ reload_rules() {
     ok "Udev rules reloaded"
 }
 
-if usbs_any_plugged "$MAIN_USBS"; then
+if [[ -n "$DO" ]]; then
+    case "$DO" in
+        lock-on) CHOICE="USB Lock (Activation)" ;;
+        lock-off) CHOICE="USB Lock (Deactivation)" ;;
+        power-on) CHOICE="Power Shutdown (Activation)" ;;
+        power-off) CHOICE="Power Shutdown (Deactivation)" ;;
+        both-on) CHOICE="Both (Activation)" ;;
+        both-off) CHOICE="Both (Deactivation)" ;;
+        *) failed "Unknown action '$DO' (lock-on, lock-off, power-on, power-off, both-on, both-off)"; exit 1 ;;
+    esac
+    if [[ "$CHOICE" == *"(Activation)" ]] && ! usbs_any_plugged "$MAIN_USBS"; then
+        failed "No main usb plugged: the activation needs one (the deactivation works without)"
+        exit 1
+    fi
+elif usbs_any_plugged "$MAIN_USBS"; then
     CHOICE=$(ask_choose "Usb lock & power shutdown:" \
         "USB Lock ($(get_status "$USB_RULE"))" \
         "Power Shutdown ($(get_status "$POWER_RULE"))" \

@@ -1,5 +1,6 @@
 #!/bin/bash
-# Usage: sudo bash pam_usb/launch.sh [<main usbs> [<cancel usbs>]] (lists: "<vendor-id>:<device-id>,...")
+# Usage: sudo bash pam_usb/launch.sh [--do Activate | Deactivate] [<main usbs> [<cancel usbs>]]
+# (lists: "<vendor-id>:<device-id>,...", action asked when not given)
 # Build pam_usb and require a main usb key in the auth stack (password AND one of the keys), deactivate it without usb
 # (the cancel keys never unlock anything)
 # Fedora-like / arch-like: marked block at the start of the auth stack, debian-like: pam-auth-update profile
@@ -8,6 +9,11 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 source "$SCRIPT_DIR/../utils.sh"
 
+DO=""
+if [[ "${1:-}" == "--do" ]]; then
+    DO="${2:-}"
+    shift 2
+fi
 MAIN_USBS="${1:-}"
 CANCEL_USBS="${2:-}"
 PAM_USB_REPO="https://github.com/mcdope/pam_usb.git"
@@ -17,9 +23,6 @@ PAM_LINE_REQUIRED="auth        required                                     pam_
 PAM_LINE_SUFFICIENT="auth        sufficient                                   pam_usb.so"
 DEB_PROFILE="/usr/share/pam-configs/dump-pam-usb" # Own debian profile (the one of pam_usb makes the usb sufficient alone)
 DEB_PAM_USB_PROFILE="/usr/share/pam-configs/libpam-usb"
-
-install_packages gum gcc make git python3 pkgconf-pkg-config pam-devel libxml2-devel glib2-devel \
-    udisks-devel libudisks2-devel libevdev-devel || exit 1
 
 # =========================
 # Pam stack
@@ -133,15 +136,26 @@ pam_enable() {
 # =========================
 # Program
 # =========================
-CHOICE="Deactivate"
-if usbs_any_plugged "$MAIN_USBS"; then
-    CHOICE=$(ask_choose "Pam usb:" "Activate" "Deactivate") || CHOICE="Cancel"
+CHOICE="$DO"
+if [[ -z "$CHOICE" ]]; then
+    CHOICE="Deactivate"
+    if usbs_any_plugged "$MAIN_USBS"; then
+        CHOICE=$(ask_choose "Pam usb:" "Activate" "Deactivate") || CHOICE="Cancel"
+    fi
 fi
 case "$CHOICE" in
     "Activate") ;;
     "Deactivate") pam_disable; exit 0 ;;
-    *) skipped "Pam usb"; exit 0 ;;
+    "Cancel") skipped "Pam usb"; exit 0 ;;
+    *) failed "Unknown action '$CHOICE' (Activate, Deactivate)"; exit 1 ;;
 esac
+# Without a main key plugged the stack would need a key nobody can check now: every login blocked !!!
+if ! usbs_any_plugged "$MAIN_USBS"; then
+    failed "No main usb plugged: the activation needs one (Deactivate works without)"
+    exit 1
+fi
+install_packages gum gcc make git python3 pkgconf-pkg-config pam-devel libxml2-devel glib2-devel \
+    udisks-devel libudisks2-devel libevdev-devel || exit 1
 
 # Build, installed in the pam folder of this system (the Makefile guesses it wrong on arch)
 PAM_DIR=$(pam_module_dir)
@@ -164,7 +178,7 @@ if [[ "$build_status" -ne 0 || ! -f "$PAM_DIR/pam_usb.so" ]]; then
     failed "Build of pam usb ($PAM_DIR/pam_usb.so not installed)"
     exit 1
 fi
-if ldd "$PAM_DIR/pam_usb.so" | grep -q "not found"; then
+if [[ "$(ldd "$PAM_DIR/pam_usb.so")" == *"not found"* ]]; then
     failed "pam_usb.so misses libraries: $(ldd "$PAM_DIR/pam_usb.so" | grep 'not found' | awk '{print $1}' | tr '\n' ' ')"
     exit 1
 fi
