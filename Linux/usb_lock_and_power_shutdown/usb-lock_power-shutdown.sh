@@ -30,10 +30,12 @@ case "${1:-}" in
         if any_plugged "$MAIN_USBS"; then
             exit 0
         fi
-        session=$(loginctl list-sessions --no-legend | awk '$3 == "WHOAMI" && $6 == "user" {print $1; exit}')
-        if [[ -n "$session" ]]; then
-            loginctl lock-session "$session"
-        fi
+        # The user sessions of WHOAMI (the columns of loginctl list-sessions change between versions)
+        for session in $(loginctl show-user "WHOAMI" -p Sessions --value 2> /dev/null); do
+            if [[ "$(loginctl show-session "$session" -p Class --value 2> /dev/null)" == "user" ]]; then
+                loginctl lock-session "$session" || true
+            fi
+        done
         systemctl suspend
         ;;
     shutdown)
