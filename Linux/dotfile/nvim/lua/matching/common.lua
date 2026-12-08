@@ -423,6 +423,8 @@ add('sh', 'any', 'heredoc', 'cat <<EOF\n$0\nEOF', 'Text on several lines.')
 --------------------------------------------------------------------------------
 local description_placeholder = 'Je ne pense pas que...'
 
+local line_marks = { make = '#', asm = '#', nasm = ';' } -- Languages with a line comment: Makefile, GAS (#) and NASM (;)
+
 local function snippet_text(text) return (text:gsub('[%$}\\]', '\\%0')) end -- Escapes of the snippet syntax
 
 -- The header of the file in the style of its language, like header/xartania.lua without the ASCII title
@@ -430,11 +432,13 @@ local function header_of(language, file)
     local date = os.date('%d/%m/%Y')
     local name = snippet_text(file and file.name ~= '' and vim.fn.fnamemodify(file.name, ':t') or 'file')
     local description = '${2:' .. description_placeholder .. '}'
-    if language == 'make' then
+    local mark = line_marks[language]
+    if mark then
+        local border = mark .. string.rep('*', 62) .. mark
         return table.concat({
-            '#**************************************************************#', '#', '#Edition:', '#**  ' .. date .. ' by ${1:<placeholder>}', '#',
-            '#File Name:', '#**  ' .. name, '#', '#File Description:', '#**  ' .. description,
-            '#**************************************************************#',
+            border, mark, mark .. 'Edition:', mark .. '**  ' .. date .. ' by ${1:<placeholder>}', mark,
+            mark .. 'File Name:', mark .. '**  ' .. name, mark, mark .. 'File Description:', mark .. '**  ' .. description,
+            border,
         }, '\n')
     elseif language == 'python' then
         local quotes = string.rep('"', 63)
@@ -453,7 +457,7 @@ local function header_of(language, file)
 end
 
 -- Special skeletons ([spe]): shown between < and >, which do not count in the matching ('header' is what is compared)
-add({ 'c', 'cpp', 'python', 'make', 'javascript', 'typescript', 'rust', 'css', 'scss' }, 'top', '<header>', header_of,
+add({ 'c', 'cpp', 'python', 'make', 'asm', 'nasm', 'javascript', 'typescript', 'rust', 'css', 'scss' }, 'top', '<header>', header_of,
     'Header of the file: edition date, file name and description (the author is left to fill in).' ..
     alternatives('`Ctrl+H` writes the complete Xartania header, with the ASCII title'),
     'Snippet', nil, { match = 'header', special = true })
@@ -498,9 +502,16 @@ function M.is_header(name)
 end
 
 -- Name of the macro of the guard: x.hpp -> X_H, c2dmp-hsm.hpp -> C2DMPHSM_H
-local function guard_name(name)
-    return vim.fn.fnamemodify(name, ':t:r'):upper():gsub('[^%w_]', '') .. '_H'
+local function guard_name(name, suffix)
+    return vim.fn.fnamemodify(name, ':t:r'):upper():gsub('[^%w_]', '') .. (suffix or '_H')
 end
+
+-- Include guard of a NASM include file, named after it: syscall.inc -> SYSCALL_INC (offered in the .inc files only)
+add('nasm', 'top', '<guard>', function(_, file)
+    local guard = guard_name(file and file.name or '', '_INC')
+    return '%ifndef ' .. guard .. '\n%define ' .. guard .. '\n\n$0\n\n%endif'
+end, 'Include guard with the name of the file: `%ifndef` / `%define` / `%endif`.', 'Snippet', nil,
+    { match = 'guard', special = true, headers_only = true })
 
 -- Items after a '#' (with_hash = false) or on a line that only holds a word (with_hash = true: the # is inserted)
 -- file = { name = path of the buffer }: the directives are for the headers only, the #include lines for every file
@@ -606,7 +617,8 @@ function M.items(filetype, context, file)
     end
     for _, entry in ipairs(entries) do
         -- The language ('javascript' for a .jsx too) or the exact file type (the React entries: .jsx / .tsx only)
-        if vim.tbl_contains(entry.languages, language) or vim.tbl_contains(entry.languages, filetype) then
+        local in_header = not entry.headers_only or (file and M.is_header(file.name))
+        if in_header and (vim.tbl_contains(entry.languages, language) or vim.tbl_contains(entry.languages, filetype)) then
             local wanted = entry.context == 'any' or entry.context == context
                 or (context == 'body' and entry.context == 'body')
             -- At the top level: the skeletons and the declarations, in a function: the statements and the word
