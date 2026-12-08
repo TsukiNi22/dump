@@ -710,9 +710,7 @@ local sections = {
 -- { label, snippet, doc }
 local snippets = {
     { 'prologue', 'push rbp\nmov rbp, rsp\n$0',
-        'Start of a function with a stack frame: saves the frame pointer of the caller, rbp = base of the new frame. After `push rbp` rsp is 16-byte aligned again (the `call` pushed 8 bytes). Undo with `epilogue`.' },
-    { 'prologue (locals)', 'push rbp\nmov rbp, rsp\nsub rsp, ${1:16}                ; locals, a multiple of 16 (stack aligned)\n$0',
-        'Prologue with room for local variables: `[rbp - 8]`, `[rbp - 16]`... Undo with `leave` / `ret`.' },
+        'Start of a function with a stack frame: saves the frame pointer of the caller, rbp = base of the new frame. After `push rbp` rsp is 16-byte aligned again (the `call` pushed 8 bytes): no `sub rsp` needed to call. Add `sub rsp, N` (N a multiple of 16) only to reserve locals. Undo with `epilogue`.' },
     { 'epilogue', 'mov rsp, rbp\npop rbp\nret', 'End of a function with a frame: frees the locals, restores rbp of the caller, returns (result in rax).' },
     { 'epilogue (leave)', 'leave\nret', 'Same as `mov rsp, rbp` / `pop rbp` / `ret`, shorter.' },
     { 'function', '${1:name}:\n\tpush rbp\n\tmov rbp, rsp\n\t$0\n\tpop rbp\n\tret', 'Function with its frame (arguments in rdi rsi rdx rcx r8 r9, result in rax).' },
