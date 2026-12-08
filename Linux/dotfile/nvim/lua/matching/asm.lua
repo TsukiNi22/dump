@@ -728,8 +728,8 @@ local snippets = {
     { 'syscall error check', 'test rax, rax\njs ${1:.error}                  ; rax in -4095 to -1 = -errno\n$0', 'Jumps when the last system call failed (its result is negative).' },
     { '_start', 'section .text\nglobal _start\n\n_start:\n\t$0\n\tmov rax, 60             ; sys_exit\n\txor edi, edi            ; status 0\n\tsyscall',
         'Program without libc (`nasm -f elf64 x.asm && ld x.o`). argc at `[rsp]`, argv at `[rsp + 8]`.' },
-    { 'main', 'section .text\nglobal main\n\nmain:\n\tpush rbp\n\tmov rbp, rsp\n\t$0\n\txor eax, eax            ; return 0\n\tpop rbp\n\tret',
-        'Entry point with libc (`nasm -f elf64 x.asm && gcc x.o`): argc in edi, argv in rsi.' },
+    { 'main', 'section .text\nglobal main\n\nmain:\n\t$0\n\txor eax, eax            ; return 0\n\tret',
+        'Entry point with libc (`nasm -f elf64 x.asm && gcc x.o`): argc in edi, argv in rsi. No frame: the entry point is not a function to debug. rsp is 8 mod 16 here (the `call` of libc pushed the return address): `sub rsp, 8` / `add rsp, 8` around a `call`, or use `prologue`.' },
     { 'section .data', 'section .data\n${1:message} db "${2:Hello}", 10\n${3:length} equ $ - ${1:message}', 'Initialized data with the length of a string.' },
     { 'section .bss', 'section .bss\n${1:buffer} resb ${2:256}', 'Zeroed data.' },
     { 'section .rodata', 'section .rodata\n${1:format} db "${2:%d}", 10, 0', 'Constants (a C string for printf).' },
@@ -889,18 +889,34 @@ end
 -- Labels of the buffer (call / jmp targets), with the ';' comments written above them
 --------------------------------------------------------------------------------
 local label_cache = {}
+local include_cache = {} -- path -> { mtime, lines, labels }
 
-function M.labels(buf)
-    local tick = vim.api.nvim_buf_get_changedtick(buf)
-    local cached = label_cache[buf]
-    if cached and cached.tick == tick then return cached.labels end
+-- Where a name can be written: first match wins (kind: label, const = equ / %define / %assign, data, macro, struct)
+local name_patterns = {
+    { '^%s*([%a_.$?@][%w_.$?@]*):', 'label' },
+    { '^%s*global%s+([%w_.]+)', 'label' },
+    { '^%s*extern%s+([%w_.]+)', 'label' },
+    { '^%s*([%a_][%w_]*)%s+equ%s', 'const' },
+    { '^%s*%%[ix]?define%s+([%a_.$?@][%w_.$?@]*)', 'const' },
+    { '^%s*%%assign%s+([%a_][%w_]*)', 'const' },
+    { '^%s*%%i?macro%s+([%a_.$?@][%w_.$?@]*)', 'macro' },
+    { '^%s*struc%s+([%a_][%w_]*)', 'struct' },
+    { '^%s*([%a_][%w_]*)%s+d[bwdq]%s', 'data' },
+    { '^%s*([%a_][%w_]*)%s+res[bwdq]%s', 'data' },
+    { '^%s*([%a_][%w_]*)%s+times%s', 'data' },
+}
+
+-- Names of the lines with the ';' comments written above them (file: where they are when it is not the buffer)
+local function scan_names(lines, file, local_names)
     local labels, seen = {}, {}
-    local lines = vim.api.nvim_buf_get_lines(buf, 0, 20000, false)
     for row, line in ipairs(lines) do
-        local name = line:match('^%s*([%a_.$?@][%w_.$?@]*):') or line:match('^%s*global%s+([%w_.]+)') or line:match('^%s*extern%s+([%w_.]+)')
-            or line:match('^%s*([%a_][%w_]*)%s+equ%s') or line:match('^%s*([%a_][%w_]*)%s+d[bwdq]%s')
-            or line:match('^%s*([%a_][%w_]*)%s+res[bwdq]%s') or line:match('^%s*([%a_][%w_]*)%s+times%s')
-        if name and not registers[name] and not seen[name] then
+        local name, kind
+        for _, pattern in ipairs(name_patterns) do
+            name = line:match(pattern[1])
+            if name then kind = pattern[2] break end
+        end
+        local is_local = name and name:sub(1, 1) == '.'
+        if name and not registers[name] and not seen[name] and (local_names or (not is_local and not line:match('^%s*extern'))) then
             seen[name] = true
             local comments = {}
             local above = row - 1
@@ -910,23 +926,98 @@ function M.labels(buf)
             end
             local trailing = line:match(';%s*(.*)$')
             if trailing then table.insert(comments, trailing) end
-            table.insert(labels, { name = name, row = row, text = vim.trim(line), doc = table.concat(comments, '\n') })
+            table.insert(labels, { name = name, row = row, text = vim.trim(line), doc = table.concat(comments, '\n'), kind = kind, file = file })
         end
     end
-    label_cache[buf] = { tick = tick, labels = labels }
+    return labels
+end
+
+-- Names of an included file (read again when it changed)
+local function included_file(path)
+    local stat = vim.uv.fs_stat(path)
+    if not stat then return { lines = {}, labels = {} } end
+    local cached = include_cache[path]
+    if cached and cached.mtime == stat.mtime.sec then return cached end
+    local lines = {}
+    local file = io.open(path, 'r')
+    if file then
+        for line in file:lines() do table.insert(lines, line) end
+        file:close()
+    end
+    cached = { mtime = stat.mtime.sec, lines = lines, labels = scan_names(lines, path, false) }
+    include_cache[path] = cached
+    return cached
+end
+
+-- Names of the files the buffer includes (%include "x.inc": next to the file, the root of the project, include / src, the
+-- -I of CMake / Makefile, absolute path), and of the files they include
+local function included_names(buf, lines)
+    local name = vim.api.nvim_buf_get_name(buf)
+    local found = {}
+    if name == '' then return found end
+    local project = require('matching.project')
+    local visited = {}
+    local function walk(file, file_lines, depth)
+        for _, line in ipairs(file_lines) do
+            local path = line:match('^%s*%%include%s*["\']([^"\']+)["\']')
+            local full = path and project.resolve(file, path)
+            if full and not visited[full] then
+                visited[full] = true
+                local entry = included_file(full)
+                vim.list_extend(found, entry.labels)
+                if depth < 4 then walk(full, entry.lines, depth + 1) end
+            end
+        end
+    end
+    walk(name, lines, 1)
+    return found
+end
+
+function M.labels(buf)
+    local tick = vim.api.nvim_buf_get_changedtick(buf)
+    local cached = label_cache[buf]
+    if cached and cached.tick == tick and os.time() - cached.time < 3 then return cached.labels end
+    local lines = vim.api.nvim_buf_get_lines(buf, 0, 20000, false)
+    local labels = scan_names(lines, nil, true)
+    local seen = {}
+    for _, label in ipairs(labels) do seen[label.name] = true end
+    for _, label in ipairs(included_names(buf, lines)) do -- The data of the included files, after the ones of the file
+        if not seen[label.name] then
+            seen[label.name] = true
+            table.insert(labels, label)
+        end
+    end
+    label_cache[buf] = { tick = tick, time = os.time(), labels = labels }
     return labels
 end
 
 local function label_doc(label)
-    local text = '**Label**  `' .. label.name .. '`  *line ' .. label.row .. '*\n\n```nasm\n' .. label.text .. '\n```'
+    local title = { label = 'Label', const = 'Constant', data = 'Data', macro = 'Macro', struct = 'Structure' }
+    local place = label.file and (' *' .. vim.fn.fnamemodify(label.file, ':t') .. ':' .. label.row .. '*') or (' *line ' .. label.row .. '*')
+    local text = '**' .. (title[label.kind] or 'Label') .. '**  `' .. label.name .. '` ' .. place .. '\n\n```nasm\n' .. label.text .. '\n```'
     if label.doc ~= '' then text = text .. '\n\n---\n\n' .. label.doc end
     return text
 end
 
-function M.label_items(buf, kinds)
+-- The macros of the file and of its includes, at the start of a line (like an instruction)
+function M.macro_items(buf, kinds)
     local items = {}
     for _, label in ipairs(M.labels(buf)) do
-        table.insert(items, { label = label.name, kind = kinds.Reference, documentation = markdown(label_doc(label)), data = { tag = 'lbl', word = label.name } })
+        if label.kind == 'macro' then
+            table.insert(items, { label = label.name, kind = kinds.Function or kinds.Reference, documentation = markdown(label_doc(label)), data = { tag = 'mac', word = label.name } })
+        end
+    end
+    return items
+end
+
+function M.label_items(buf, kinds)
+    local by_kind = {
+        label = kinds.Reference, const = kinds.Constant or kinds.Reference, data = kinds.Variable or kinds.Reference,
+        macro = kinds.Function or kinds.Reference, struct = kinds.Struct or kinds.Reference,
+    }
+    local items = {}
+    for _, label in ipairs(M.labels(buf)) do
+        table.insert(items, { label = label.name, kind = by_kind[label.kind] or kinds.Reference, documentation = markdown(label_doc(label)), data = { tag = 'lbl', word = label.name } })
     end
     return items
 end

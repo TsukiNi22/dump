@@ -316,21 +316,68 @@ end
 --------------------------------------------------------------------------------
 -- Include paths
 --------------------------------------------------------------------------------
+-- The include line being typed: filetype, text before the cursor -> open ('<' or '"'), typed path, any file (%incbin),
+-- kind ('c', 'nasm', 'gas'); nil outside an include line
+local include_kinds = { c = 'c', cpp = 'c', nasm = 'nasm', asm = 'gas', vmasm = 'gas' }
+local include_patterns = {
+    c = { { '^%s*#%s*include%s*([<"])([^<>"]*)$' } },
+    nasm = { { '^%s*%%include%s*(["\'])([^"\']*)$' }, { '^%s*%%incbin%s*(["\'])([^"\']*)$', true } },
+    gas = { { '^%s*%.include%s*(")([^"]*)$' }, { '^%s*%.incbin%s*(")([^"]*)$', true } },
+}
+
+function M.include_line(filetype, before)
+    local kind = include_kinds[filetype]
+    if not kind then return end
+    for _, pattern in ipairs(include_patterns[kind]) do
+        local open, path = before:match(pattern[1])
+        if open then return kind == 'c' and open or '"', path, pattern[2] == true, kind end
+    end
+end
+
+-- Folders an include is looked for in, nearest first: next to the file, the root of the project (not only the folder
+-- Neovim was started in), its include / src folders and the ones below them, the -I of CMake / Makefile, the system
 function M.include_dirs(open, buf)
     local cwd = vim.fn.getcwd()
-    local file_dir = buf and vim.fn.fnamemodify(vim.api.nvim_buf_get_name(buf), ':p:h') or vim.fn.expand('%:p:h')
+    local name = buf and vim.api.nvim_buf_get_name(buf) or ''
+    local file_dir = name ~= '' and vim.fn.fnamemodify(name, ':p:h') or vim.fn.expand('%:p:h')
+    local root = project.root(file_dir .. '/x')
+    local c_like = not buf or include_kinds[vim.bo[buf].filetype] == 'c'
     local dirs = {}
     local project_dirs = project.options(vim.fn.fnamemodify(file_dir .. '/x', ':p'), {}, false)
-    if open == '"' then vim.list_extend(dirs, { file_dir, cwd, cwd .. '/include', cwd .. '/src' })
-    else vim.list_extend(dirs, { cwd .. '/include' }) end
+    if open == '"' then vim.list_extend(dirs, { file_dir, root, root .. '/include', root .. '/src', cwd, cwd .. '/include', cwd .. '/src' })
+    else vim.list_extend(dirs, { root .. '/include', cwd .. '/include' }) end
     for index = 2, #project_dirs, 2 do -- Folders of the compile database / the include, src... above the file
         local dir = project_dirs[index]
         -- <...>: only the include folders, not every folder above the file
         if project_dirs[index - 1]:match('^%-[Ii]') and (open == '"' or dir:match('/inc[a-z]*$')) then table.insert(dirs, dir) end
     end
-    vim.list_extend(dirs, { '/usr/local/include', '/usr/include' })
-    vim.list_extend(dirs, vim.fn.glob('/usr/include/c++/*', false, true)) -- C++ standard headers
-    return dirs
+    if c_like then
+        vim.list_extend(dirs, { '/usr/local/include', '/usr/include' })
+        vim.list_extend(dirs, vim.fn.glob('/usr/include/c++/*', false, true)) -- C++ standard headers
+    end
+    local seen, unique = {}, {}
+    for _, dir in ipairs(dirs) do
+        if not seen[dir] then
+            seen[dir] = true
+            table.insert(unique, dir)
+        end
+    end
+    return unique
+end
+
+-- Folders to list for the path typed up to its last '/': absolute (/usr/...), home (~/...), relative to the file and to
+-- the root (./ ../), else every include folder
+function M.include_scan_dirs(open, buf, sub)
+    if sub:sub(1, 1) == '/' then return { sub } end
+    if sub:sub(1, 2) == '~/' then return { vim.uv.os_homedir() .. '/' .. sub:sub(3) } end
+    if sub:match('^%.%.?/') then
+        local name = buf and vim.api.nvim_buf_get_name(buf) or ''
+        local file_dir = name ~= '' and vim.fn.fnamemodify(name, ':p:h') or vim.fn.getcwd()
+        return { file_dir .. '/' .. sub, project.root(file_dir .. '/x') .. '/' .. sub, vim.fn.getcwd() .. '/' .. sub }
+    end
+    local list = {}
+    for _, base in ipairs(M.include_dirs(open, buf)) do table.insert(list, base .. '/' .. sub) end
+    return list
 end
 
 -- from: folder of the file that holds the #include ("...": looked for next to it first, like the compiler does; a
