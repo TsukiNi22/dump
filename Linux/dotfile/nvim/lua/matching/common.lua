@@ -509,8 +509,8 @@ end
 -- Include guard of a NASM include file, named after it: syscall.inc -> SYSCALL_INC (offered in the .inc files only)
 add('nasm', 'top', '<guard>', function(_, file)
     local guard = guard_name(file and file.name or '', '_INC')
-    return '%ifndef ' .. guard .. '\n%define ' .. guard .. '\n\n$0\n\n%endif'
-end, 'Include guard with the name of the file: `%ifndef` / `%define` / `%endif`.', 'Snippet', nil,
+    return '%ifndef ' .. guard .. '\n    %define ' .. guard .. '\n\n$0\n\n%endif ; ' .. guard
+end, 'Include guard with the name of the file, repeated on the `%endif`: `%ifndef` / `%define` / `%endif`.', 'Snippet', nil,
     { match = 'guard', special = true, headers_only = true })
 
 -- Items after a '#' (with_hash = false) or on a line that only holds a word (with_hash = true: the # is inserted)
