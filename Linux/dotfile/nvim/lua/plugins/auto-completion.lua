@@ -192,15 +192,20 @@ return {
             --   NASM (.asm, .nasm, .inc): errors from nasm. Its completion is left out: the [asm] source already gives
             --     the instructions with their operands, the syscalls and the snippets (the same names twice otherwise)
             --   GAS (.s, .S, AT&T syntax): errors from gcc, with its completion
+            -- The folders of the project (include/, src/ and below, the -I of CMake / Makefile) are given to nasm as -I in a
+            -- copy of the config (matching/project.lua): %include "x/y.inc" is found from any folder
             local function asm_cmd(syntax)
                 local home = vim.fn.stdpath('config') .. '/asm-lsp/' .. syntax
-                return function(dispatchers)
-                    return vim.lsp.rpc.start({ 'asm-lsp' }, dispatchers, { env = { XDG_CONFIG_HOME = home } })
+                return function(dispatchers, config)
+                    local root = config.root_dir or vim.fn.getcwd()
+                    local project_home = require('matching.project').asm_lsp_home(root, home)
+                    return vim.lsp.rpc.start({ 'asm-lsp' }, dispatchers, { env = { XDG_CONFIG_HOME = project_home } })
                 end
             end
             vim.lsp.config('asm_lsp', {
                 cmd = asm_cmd('nasm'),
                 filetypes = { 'nasm' },
+                root_markers = { '.asm-lsp.toml', '.git', 'CMakeLists.txt', 'Makefile' },
                 on_init = function(client) client.server_capabilities.completionProvider = nil end,
             })
             vim.lsp.config('asm_lsp_gas', {

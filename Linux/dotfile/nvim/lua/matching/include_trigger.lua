@@ -8,9 +8,9 @@ local function row() return vim.api.nvim_win_get_cursor(0)[1] end
 
 local function in_include()
     local filetype = vim.bo.filetype
-    if filetype ~= 'c' and filetype ~= 'cpp' then return false end
+    if filetype ~= 'c' and filetype ~= 'cpp' and filetype ~= 'nasm' and filetype ~= 'asm' and filetype ~= 'vmasm' then return false end
     local before = vim.api.nvim_get_current_line():sub(1, vim.api.nvim_win_get_cursor(0)[2])
-    return before:match('^%s*#%s*include%s*[<"][^<>"]*$') ~= nil
+    return require('matching.index').include_line(filetype, before) ~= nil
 end
 
 local function open()
@@ -37,7 +37,7 @@ function M.setup()
     vim.api.nvim_create_autocmd('InsertLeave', {
         group = group,
         callback = function()
-            if vim.api.nvim_get_current_line():match('^%s*#%s*include') then M.dismiss() end
+            if vim.api.nvim_get_current_line():match('^%s*[#%%.]%s*include') then M.dismiss() end
         end,
     })
 

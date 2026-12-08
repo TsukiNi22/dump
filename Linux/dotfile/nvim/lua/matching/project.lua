@@ -151,16 +151,119 @@ end
 --------------------------------------------------------------------------------
 -- Without compile database
 --------------------------------------------------------------------------------
--- Candidates: include, src... of every folder above the file (nearest first)
+-- The folders one level below a folder (include/<project>/, src/<module>/...): no hidden / build / dependency folder
+local function child_dirs(path)
+    local list = {}
+    local handle = vim.uv.fs_scandir(path)
+    while handle do
+        local name, kind = vim.uv.fs_scandir_next(handle)
+        if not name then break end
+        local child = path .. '/' .. name
+        if kind == 'link' then kind = is_dir(child) and 'directory' or kind end
+        if kind == 'directory' and name:sub(1, 1) ~= '.' and not name:match('^[Bb]uild') and name ~= 'node_modules' then
+            table.insert(list, child)
+        end
+    end
+    table.sort(list)
+    return list
+end
+
+-- Candidates: include, src... of every folder above the file (nearest first), and the folders right below them
+-- (include/libasmatic/, src/array/...): works without CMake / Makefile
 local function guessed_dirs(file)
     local dirs, root = {}, M.root(file)
+    local function add(path)
+        if not vim.tbl_contains(dirs, path) then table.insert(dirs, path) end
+    end
     for _, dir in ipairs(ancestors(file)) do
         for _, sub in ipairs(sub_dirs) do
             local path = sub == '' and dir or (dir .. '/' .. sub)
-            if (sub == '' or is_dir(path)) and not vim.tbl_contains(dirs, path) then table.insert(dirs, path) end
+            if sub == '' then
+                add(path)
+            elseif is_dir(path) then
+                add(path)
+                for _, child in ipairs(child_dirs(path)) do add(child) end
+            end
         end
         if dir == root then break end -- Not above the project
     end
+    return dirs
+end
+
+--------------------------------------------------------------------------------
+-- Folders given to the compiler by the build files (CMake, Ninja, Makefile): -I dir / -Idir / -isystem dir
+--------------------------------------------------------------------------------
+local function words_of(text)
+    local words = {}
+    for word in text:gmatch('%S+') do table.insert(words, (word:gsub('^["\']', ''):gsub('["\']$', ''))) end
+    return words
+end
+
+-- base: folder the relative paths are relative to; a path with a variable ($(DIR), ${DIR}) is skipped
+local function flag_dirs(words, base, dirs)
+    local index = 1
+    while index <= #words do
+        local word, value = words[index], nil
+        if word == '-I' or word == '-isystem' or word == '-iquote' then
+            value = words[index + 1]
+            index = index + 1
+        else
+            value = word:match('^%-I(.+)$') or word:match('^%-isystem(.+)$') or word:match('^%-iquote(.+)$')
+        end
+        if value and not value:find('[$`()]') then
+            if value:sub(1, 1) ~= '/' then value = base .. '/' .. value end
+            value = vim.fs.normalize(value)
+            if is_dir(value) and not vim.tbl_contains(dirs, value) then table.insert(dirs, value) end
+        end
+        index = index + 1
+    end
+end
+
+local function read_lines(path)
+    local file = io.open(path, 'r')
+    if not file then return {} end
+    local lines = {}
+    for line in file:lines() do table.insert(lines, line) end
+    file:close()
+    return lines
+end
+
+-- The compiler flags of the build folders (CMake: CMakeFiles/*/flags.make, Ninja: build.ninja: the -I of every language,
+-- NASM included, which has no compile_commands.json) and of the Makefile of the root (-I written in its variables)
+local build_flags_cache = {} -- root -> { time, dirs }
+
+local function build_flag_dirs(root)
+    local cached = build_flags_cache[root]
+    if cached and os.time() - cached.time < 5 then return cached.dirs end
+    local dirs = {}
+    for _, build in ipairs(build_dirs) do
+        local base = build == '.' and root or (root .. '/' .. build)
+        for _, path in ipairs(vim.fn.glob(base .. '/CMakeFiles/*/flags.make', false, true)) do
+            for _, line in ipairs(read_lines(path)) do
+                local value = line:match('^%w+_INCLUDES%s*=%s*(.*)$')
+                if value then flag_dirs(words_of(value), base, dirs) end
+            end
+        end
+        local ninja = base .. '/build.ninja'
+        if is_file(ninja) then
+            for _, line in ipairs(read_lines(ninja)) do
+                local value = line:match('^%s*INCLUDES%s*=%s*(.*)$')
+                if value then flag_dirs(words_of(value), base, dirs) end
+            end
+        end
+    end
+    local makefiles = { root .. '/Makefile', root .. '/makefile', root .. '/GNUmakefile' }
+    vim.list_extend(makefiles, vim.fn.glob(root .. '/*.mk', false, true))
+    for _, path in ipairs(makefiles) do
+        if is_file(path) then
+            for _, line in ipairs(read_lines(path)) do
+                if not line:match('^%s*#') and (line:find('-I', 1, true) or line:find('-isystem', 1, true)) then
+                    flag_dirs(words_of(line), root, dirs)
+                end
+            end
+        end
+    end
+    build_flags_cache[root] = { time = os.time(), dirs = dirs }
     return dirs
 end
 
@@ -172,13 +275,13 @@ local listeners = {}
 function M.on_index(callback) table.insert(listeners, callback) end
 
 local function index_command(root)
-    local globs = '*.{h,hpp,hh,hxx,H,tpp,ipp,inc}'
+    local globs = '*.{h,hpp,hh,hxx,H,tpp,ipp,inc,mac}'
     if vim.fn.executable('rg') == 1 then return { 'rg', '--files', '--no-messages', '-g', globs, root } end
     if vim.uv.fs_stat(root .. '/.git') and vim.fn.executable('git') == 1 then
-        return { 'git', '-C', root, 'ls-files', '--cached', '--others', '--exclude-standard', '*.h', '*.hpp', '*.hh', '*.hxx', '*.tpp', '*.ipp' }
+        return { 'git', '-C', root, 'ls-files', '--cached', '--others', '--exclude-standard', '*.h', '*.hpp', '*.hh', '*.hxx', '*.tpp', '*.ipp', '*.inc', '*.mac' }
     end
     return { 'find', root, '(', '-name', '.git', '-o', '-name', 'node_modules', '-o', '-name', 'build', ')', '-prune', '-o',
-        '-type', 'f', '(', '-name', '*.h', '-o', '-name', '*.hpp', '-o', '-name', '*.hh', '-o', '-name', '*.hxx', ')', '-print' }
+        '-type', 'f', '(', '-name', '*.h', '-o', '-name', '*.hpp', '-o', '-name', '*.hh', '-o', '-name', '*.hxx', '-o', '-name', '*.inc', '-o', '-name', '*.mac', ')', '-print' }
 end
 
 local function build_index(root)
@@ -230,6 +333,9 @@ end
 -- Every folder to search the headers of a file in (the project only, the system ones are known by the compiler)
 function M.dirs(file, includes)
     local dirs = guessed_dirs(file)
+    for _, dir in ipairs(build_flag_dirs(M.root(file))) do -- The -I of CMake / Ninja / the Makefile
+        if not vim.tbl_contains(dirs, dir) then table.insert(dirs, dir) end
+    end
     for _, include in ipairs(includes or {}) do
         local found = false
         for _, dir in ipairs(dirs) do
@@ -241,6 +347,42 @@ function M.dirs(file, includes)
         end
     end
     return dirs
+end
+
+-- Full path of the file an include names (the language does not matter: C, C++, NASM %include, GAS .include), nil when
+-- it is not found: absolute / ~ path, next to the file, then every folder of M.dirs
+function M.resolve(file, include)
+    if include:sub(1, 1) == '~' then include = vim.uv.os_homedir() .. include:sub(2) end
+    if include:sub(1, 1) == '/' then return is_file(include) and vim.fs.normalize(include) or nil end
+    local here = vim.fs.dirname(file) .. '/' .. include
+    if is_file(here) then return vim.fs.normalize(here) end
+    for _, dir in ipairs(M.dirs(file, { include })) do
+        if is_file(dir .. '/' .. include) then return vim.fs.normalize(dir .. '/' .. include) end
+    end
+end
+
+--------------------------------------------------------------------------------
+-- Configuration of asm-lsp (NASM errors): the folders of the project as -I of nasm, in a copy of the global config
+--------------------------------------------------------------------------------
+-- global_home: folder given as XDG_CONFIG_HOME with asm-lsp/.asm-lsp.toml inside; returns the one to use for the root
+function M.asm_lsp_home(root, global_home)
+    local source = global_home .. '/asm-lsp/.asm-lsp.toml'
+    local lines = read_lines(source)
+    local text = table.concat(lines, '\n')
+    local flags = text:match('compile_flags_txt%s*=%s*%[(.-)%]')
+    if not flags then return global_home end
+    local extra = {}
+    for _, dir in ipairs(M.dirs(root .. '/x')) do
+        table.insert(extra, '"-I", "' .. dir:gsub('[\\"]', '\\%0') .. '/"')
+    end
+    if #extra == 0 then return global_home end
+    local home = vim.fn.stdpath('cache') .. '/asm-lsp-' .. vim.fn.sha256(root):sub(1, 12)
+    text = text:gsub('compile_flags_txt%s*=%s*%[.-%]', function()
+        return 'compile_flags_txt = [' .. flags .. ', ' .. table.concat(extra, ', ') .. ']'
+    end, 1)
+    vim.fn.mkdir(home .. '/asm-lsp', 'p')
+    vim.fn.writefile(vim.split(text, '\n'), home .. '/asm-lsp/.asm-lsp.toml')
+    return home
 end
 
 --------------------------------------------------------------------------------

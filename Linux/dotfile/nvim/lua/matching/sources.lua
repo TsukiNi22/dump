@@ -298,30 +298,36 @@ end
 -- #include "..." / <...> : headers and folders of the include paths
 --------------------------------------------------------------------------------
 local headers = { h = true, hpp = true, hh = true, hxx = true, tcc = true, inc = true, ipp = true }
+local asm_files = { inc = true, mac = true, asm = true, nasm = true, s = true, S = true }
+local include_types = { c = true, cpp = true, nasm = true, asm = true, vmasm = true }
 
+-- C / C++ (#include), NASM (%include, %incbin), GAS (.include, .incbin): the paths are the ones of matching/index.lua
+-- (the root of the project, include / src and the folders below, the -I of CMake / Makefile), also an absolute (/usr/..),
+-- home (~/...) or relative (./, ../) path
 local include = {}
-function include:is_available() return vim.bo.filetype == 'c' or vim.bo.filetype == 'cpp' end
-function include:get_trigger_characters() return { '"', '<', '/' } end
+function include:is_available() return include_types[vim.bo.filetype] == true end
+function include:get_trigger_characters() return { '"', "'", '<', '/' } end
 function include:get_keyword_pattern() return [[\%([^/\\:\*?<>'"`\|]\)*]] end
 function include:complete(params, callback)
-    local open, path = params.context.cursor_before_line:match('^%s*#%s*include%s*([<"])([^<>"]*)$')
+    local open, path, any_file, kind = index.include_line(vim.bo[params.context.bufnr].filetype, params.context.cursor_before_line)
     if not open then return callback({}) end
 
+    local allowed = kind == 'c' and headers or asm_files
     local sub = path:match('^(.*/)') or ''
     local typed = path:sub(#sub + 1)
     local seen, items = {}, {}
-    for _, base in ipairs(index.include_dirs(open, params.context.bufnr)) do
-        local handle = vim.uv.fs_scandir(base .. '/' .. sub)
+    for _, base in ipairs(index.include_scan_dirs(open, params.context.bufnr, sub)) do
+        local handle = vim.uv.fs_scandir(base)
         while handle do
             local name, type = vim.uv.fs_scandir_next(handle)
             if not name then break end
             if type == 'link' then
-                local stat = vim.uv.fs_stat(base .. '/' .. sub .. name)
+                local stat = vim.uv.fs_stat(base .. '/' .. name)
                 type = stat and stat.type or 'file'
             end
             local extension = name:match('%.(%w+)$')
             local is_dir = type == 'directory'
-            if name:sub(1, 1) ~= '.' and (is_dir or extension == nil or headers[extension]) then
+            if name:sub(1, 1) ~= '.' and (is_dir or any_file or extension == nil or allowed[extension]) then
                 local label = is_dir and (name .. '/') or name
                 if not seen[label] then
                     seen[label] = true
@@ -564,6 +570,7 @@ function asm_source:complete(params, callback)
 
     if context == 'rax' and not typed:match('^%d*$') then context = 'operand' end -- 'mov rax, r...': a register
     local items = asm.items(context, kinds) -- 'mov rax, ' / 'mov rax, 6': the numbers of the system calls only
+    if context == 'mnemonic' then items = vim.list_extend(vim.list_extend({}, items), asm.macro_items(params.context.bufnr, kinds)) end
     if context == 'operand' then
         items = vim.list_extend(vim.list_extend({}, items), asm.label_items(params.context.bufnr, kinds))
     end
