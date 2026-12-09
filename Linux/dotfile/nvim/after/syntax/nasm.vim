@@ -5,12 +5,19 @@ if exists('b:current_syntax') && b:current_syntax !=# 'nasm' | finish | endif
 
 syn match nasmPreProc "^\s*%exitmacro\>"
 
-syn match nasmUserMessageParam contained "%\(\d\+\|%\k\+\)"
-syn match nasmUserMessage "\(^\s*%\(error\|warning\|fatal\)\>\)\@<=[^;]*" contains=nasmUserMessageParam
+syn match nasmUserMessage "\(^\s*%\(error\|warning\|fatal\)\>\)\@<=[^;]*" contains=nasmMacroParam
 
 hi def link nasmUserMessage String
-hi def link nasmUserMessageParam nasmMacroParam
 
 " %macro name 2-3 / 1-* / 1+: the number of arguments, the '-' is not a subtraction
 syn match nasmMacroArgCount "\(^\s*%i\=macro\s\+\S\+\s\+\)\@<=\d\+\(-\(\d\+\|\*\)\|+\)\=" 
 hi def link nasmMacroArgCount Number
+
+" Macro arguments: %1 / %2 (and %0) in their own colour, also inside a name built with them (_enum_%1_value: the name
+" keeps one colour, the argument another one; nasm.vim coloured the end of such a name as an error / label)
+syn match nasmMacroName "\k\+\ze%\d" containedin=nasmMacroDef
+syn match nasmMacroName "\(%\d\+\)\@<=\k\+" containedin=nasmMacroDef
+syn match nasmMacroName "\(%\d\+\)\@<=\.\k\+" containedin=nasmMacroDef
+syn match nasmMacroParam "%\d\+" containedin=nasmMacroDef,nasmMacroName
+hi def link nasmMacroName Identifier
+hi def link nasmMacroParam Special
