@@ -10,3 +10,7 @@ syn match nasmUserMessage "\(^\s*%\(error\|warning\|fatal\)\>\)\@<=[^;]*" contai
 
 hi def link nasmUserMessage String
 hi def link nasmUserMessageParam nasmMacroParam
+
+" %macro name 2-3 / 1-* / 1+: the number of arguments, the '-' is not a subtraction
+syn match nasmMacroArgCount "\(^\s*%i\=macro\s\+\S\+\s\+\)\@<=\d\+\(-\(\d\+\|\*\)\|+\)\=" 
+hi def link nasmMacroArgCount Number

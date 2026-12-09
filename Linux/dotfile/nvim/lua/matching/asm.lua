@@ -613,6 +613,8 @@ local operators = { '<=>', '<<<', '>>>', '..@', '%%', '%$', '%+', '%??', '%?', '
     '^^', '==', '!=', '<>', '<=', '>=' } -- Longest first; the 1-char ones are any other punctuation
 
 -- Token at the 1-based byte column of a line: text, kind ('word', 'number', 'string', 'symbol', 'preproc', 'special')
+local message_directives = { error = true, warning = true, fatal = true }
+
 -- syntax: 'nasm' or 'gas'. Nothing in a comment
 function M.token_at(text, column, syntax)
     local comment = syntax == 'gas' and '#' or ';'
@@ -624,6 +626,17 @@ function M.token_at(text, column, syntax)
             token = text:match('^%s+', position)
         elseif char == comment then
             return nil
+        elseif syntax == 'nasm' and text:sub(1, position - 1):match('^%s*%%i?macro%s+%S+%s+$') and text:find('^%d', position) then
+            -- %macro name 2-3 / 1-* / 1+: how many arguments the macro takes, the '-' is not a subtraction
+            token = text:match('^%d+%-[%d*]+', position) or text:match('^%d+%+', position) or text:match('^%d+', position)
+            kind = 'macro_args'
+        elseif syntax == 'nasm' and text:sub(1, position - 1):match('^%s*%%(%a+)%s') and message_directives[text:sub(1, position - 1):match('^%s*%%(%a+)%s')] then
+            -- Text of a message (%error / %warning / %fatal): words, not code, except the %1 of the macro
+            if text:find('^%%[%d%%]', position) then
+                token, kind = text:match('^%%%%?[%w_]+', position), 'preproc'
+            else
+                token = text:match('^[^%s%%]+', position) or char
+            end
         elseif char == '"' or char == "'" or char == '`' then
             local finish = text:find(char, position + 1, true)
             token, kind = text:sub(position, finish or #text), 'string'
@@ -1059,6 +1072,9 @@ for _, symbol in ipairs(symbols) do symbol_text[symbol[1]] = symbol[2] end
 local function token_help(word, kind)
     if kind == 'number' then return number_doc(word) end
     if kind == 'special' then return special_doc(word) end
+    if kind == 'macro_args' then
+        return '**Number of arguments**  `' .. word .. '`\n\n---\n\n`%macro name N` takes exactly N arguments, `N-M` from N to M (the missing ones are empty, or take a default value written after), `N-*` N or more, `N+` N or more with the last one taking the rest of the line (commas included).'
+    end
     if kind == 'string' then return '**String**  ' .. (word:sub(1, 1) == '`' and 'with escapes' or 'as written') .. '\n\n---\n\n' .. symbol_text[word:sub(1, 1)] end
     if kind == 'preproc' then
         if word:match('^%%%%') then
