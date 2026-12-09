@@ -471,6 +471,7 @@ local directives = {
     { '%rep', '%rep ${1:count}\n\t$0\n%endrep', 'Repeats the lines (with `%assign` to count). `%exitrep` leaves the loop.' },
     { '%endrep', '%endrep', 'End of `%rep`.' },
     { '%exitrep', '%exitrep', 'Leaves the current `%rep` loop.' },
+    { '%exitmacro', '%exitmacro', 'Leaves the current `%macro` at once (after a `%error`, the rest of the macro is not expanded).' },
     { '%endmacro', '%endmacro', 'End of `%macro`.' },
     { '%imacro', '%imacro ${1:name} ${2:1}\n\t$0\n%endmacro', 'Macro called without caring about the case.' },
     { '%rotate', '%rotate ${1:1}', 'Shifts the arguments of the macro: `%rotate 1` -> `%1` is the old `%2` (walk a variable list of arguments).' },
