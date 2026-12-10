@@ -546,7 +546,8 @@ end
 
 --------------------------------------------------------------------------------
 -- Assembly (NASM x86-64, matching/asm.lua): instructions, system calls, snippets and directives at the start of a
--- line, registers / labels / sizes in the operands, the numbers of the system calls after 'mov rax,'
+-- line, registers / labels / sizes in the operands, the numbers of the system calls after 'mov rax,', the instructions a
+-- prefix applies to after 'rep' / 'repe' / 'repne' / 'lock'
 --------------------------------------------------------------------------------
 local asm_source = {}
 function asm_source:is_available() return require('matching.asm').filetypes[vim.bo.filetype] == true end
@@ -560,7 +561,9 @@ function asm_source:complete(params, callback)
     local typed = before:match('[.%%]?[%w_]*$') or ''
     local head = before:sub(1, #before - #typed)
     local context = 'operand'
+    local prefix = asm.prefix_context((head:match('^%s*(%a+)%s+$') or head:match('^%s*[%w_.$?@]+:%s*(%a+)%s+$') or ''):lower())
     if head:match('^%s*$') or head:match('^%s*[%w_.$?@]+:%s*$') then context = 'mnemonic'
+    elseif prefix then context = prefix -- 'rep ' / 'repne ' / 'lock ': the instructions they apply to
     elseif head:match('^%s*section%s+$') or head:match('^%s*segment%s+$') then context = 'section'
     elseif head:match('^%s*mov%s+[re]?ax%s*,%s*$') then context = 'rax'
     elseif head:match('^%s*[%w_.$?@]+:?%s*$') and not head:match('%s$') then return callback({}) end

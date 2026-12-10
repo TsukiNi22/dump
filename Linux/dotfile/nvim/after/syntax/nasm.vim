@@ -21,3 +21,10 @@ syn match nasmMacroName "\(%\d\+\)\@<=\.\k\+" containedin=nasmMacroDef
 syn match nasmMacroParam "%\d\+" containedin=nasmMacroDef,nasmMacroName
 hi def link nasmMacroName Identifier
 hi def link nasmMacroParam Special
+
+" Prefixes rep / repe / repz / repne / repnz / lock in the colour of the instructions (nasm.vim only knew %rep: they were
+" coloured as labels)
+syn case ignore
+syn keyword nasmInstructionPrefix rep repe repz repne repnz lock
+syn case match
+hi def link nasmInstructionPrefix Statement
