@@ -181,6 +181,143 @@ ins({ name = 'std', forms = { 'std ; DF = 1' }, desc = 'Sets the direction flag:
 ins({ name = 'clc', forms = { 'clc ; CF = 0' }, desc = 'Clears the carry flag.', flags = 'CF = 0', att = 'clc' })
 ins({ name = 'stc', forms = { 'stc ; CF = 1' }, desc = 'Sets the carry flag.', flags = 'CF = 1', att = 'stc' })
 
+-- The other sizes of the string instructions (b above, movsq / stosq above, movsd: the SSE entry has its string form)
+local function string_ins(name, forms, desc, res, imp, flags, att)
+    ins({ name = name, forms = forms, desc = desc, res = res, imp = imp, flags = flags, att = att, note = string_note })
+end
+for _, size in ipairs({ { 'w', 2, 'ax', 'words', 'w' }, { 'd', 4, 'eax', 'dwords', 'l' }, { 'q', 8, 'rax', 'qwords', 'q' } }) do
+    local s, bytes, acc, unit, gas = unpack(size)
+    local plus, one = ' += ' .. bytes, unit:sub(1, -2)
+    if s == 'w' then
+        string_ins('movsw', { 'movsw ; [rdi] = [rsi] (2 bytes), rsi += 2, rdi += 2', 'rep movsw ; copies rcx words' }, 'Copies words from [rsi] to [rdi].',
+            '`[rdi]`', '`rsi`, `rdi`, `rcx` with rep', 'unchanged', 'rep movsw')
+    end
+    if s ~= 'q' then
+        string_ins('stos' .. s, { 'stos' .. s .. ' ; [rdi] = ' .. acc .. ', rdi' .. plus, 'rep stos' .. s .. ' ; fills rcx ' .. unit .. ' with ' .. acc },
+            'Stores ' .. acc .. ' at [rdi].', '`[rdi]`', 'reads `' .. acc .. '`, advances `rdi` (`rcx` with rep)', 'unchanged', 'rep stos' .. gas)
+    end
+    string_ins('lods' .. s, { 'lods' .. s .. ' ; ' .. acc .. ' = [rsi], rsi' .. plus }, 'Loads the ' .. one .. ' at [rsi] into ' .. acc .. '.',
+        '`' .. acc .. '`', 'advances `rsi`', 'unchanged', 'lods' .. gas)
+    string_ins('scas' .. s, { 'scas' .. s .. ' ; compare ' .. acc .. ' with [rdi], rdi' .. plus, 'repne scas' .. s .. ' ; finds ' .. acc .. ' in rcx ' .. unit },
+        'Compares ' .. acc .. ' with the ' .. one .. ' at [rdi].', 'the flags', 'reads `' .. acc .. '`, advances `rdi` (`rcx` with repne / repe)',
+        'like `cmp ' .. acc .. ', [rdi]`', 'repne scas' .. gas)
+    if s ~= 'd' then
+        string_ins('cmps' .. s, { 'cmps' .. s .. ' ; compare [rsi] with [rdi], both' .. plus, 'repe cmps' .. s .. ' ; compares rcx ' .. unit },
+            'Compares the ' .. unit .. ' at [rsi] and [rdi].', 'the flags', 'advances `rsi`, `rdi` (`rcx` with repe / repne)', 'like `cmp [rsi], [rdi]`', 'repe cmps' .. gas)
+    end
+end
+ins({ name = 'cmpsd', forms = { 'cmpsd ; compare the dwords at [rsi] and [rdi], both += 4 (string, no operands)', 'cmpsd xmm, src, pred ; double compare (SSE): low lane = all 1s when true' },
+    desc = 'Compares the dwords at [rsi] and [rdi] (string form), or two doubles with a predicate (SSE form: 0 eq, 1 lt, 2 le, 3 unord, 4 neq, 5 nlt, 6 nle, 7 ord).',
+    res = 'the flags (string), `xmm` (SSE)', imp = 'string: advances `rsi`, `rdi` (`rcx` with repe / repne)', flags = 'string: like `cmp [rsi], [rdi]`, SSE: unchanged',
+    att = 'repe cmpsl', note = string_note })
+for _, prefix in ipairs({
+    { 'repe', 'repz', 'equal', 'ZF = 1', 'cmpsb', 'compares two blocks', 'ZF = 0 → a difference was found (rsi / rdi one past it)' },
+    { 'repne', 'repnz', 'not equal', 'ZF = 0', 'scasb', 'looks for a value', 'ZF = 1 → found (rdi one past it)' },
+}) do
+    for index, name in ipairs({ prefix[1], prefix[2] }) do
+        local alias = index > 1 and (' Same as `' .. prefix[1] .. '`.') or ''
+        ins({ name = name, forms = { name .. ' ' .. prefix[5] .. ' ; repeats while rcx != 0 and ' .. prefix[3] .. ' (' .. prefix[4] .. ')' },
+            desc = 'Prefix: repeats cmps / scas while rcx != 0 and the values are ' .. prefix[3] .. ' (' .. prefix[4] .. '): ' .. prefix[6] .. '.' .. alias,
+            imp = 'reads and writes `rcx`, reads ZF', flags = 'those of the last comparison', snip = name .. ' ${1:' .. prefix[5] .. '}',
+            note = 'After it: ' .. prefix[7] .. ', rcx = what was left. Set rcx (the count) and `cld` first.' })
+    end
+end
+
+-- Sign extensions of the small sizes (cdq / cqo / cdqe above), flags
+ins({ name = 'cbw', forms = { 'cbw ; ax = sign extended al' }, desc = 'Sign-extends al into ax.', res = '`ax`', imp = 'reads `al`', flags = 'unchanged', att = 'cbtw' })
+ins({ name = 'cwde', forms = { 'cwde ; eax = sign extended ax' }, desc = 'Sign-extends ax into eax (the upper half of rax set to 0).', res = '`eax`', imp = 'reads `ax`', flags = 'unchanged', att = 'cwtl' })
+ins({ name = 'cwd', forms = { 'cwd ; dx:ax = sign extended ax' }, desc = 'Sign-extends ax into dx:ax (before an `idiv` of words).', res = '`dx`', imp = 'reads `ax`', flags = 'unchanged', att = 'cwtd' })
+ins({ name = 'pushfq', forms = { 'pushfq ; push rflags' }, desc = 'Pushes the flags register (rflags).', imp = '`rsp` -= 8', flags = 'unchanged', att = 'pushfq',
+    note = '`pushf` is the same in 64-bit mode. Counts as a push for the stack alignment, restored by `popfq`.' })
+ins({ name = 'popfq', forms = { 'popfq ; rflags = pop' }, desc = 'Pops the flags register (rflags).', imp = '`rsp` += 8', flags = 'all, from the stack', att = 'popfq',
+    note = '`popf` is the same in 64-bit mode.' })
+ins({ name = 'lahf', forms = { 'lahf ; ah = SF ZF AF PF CF' }, desc = 'Copies the low flags into ah.', res = '`ah`', flags = 'unchanged', att = 'lahf' })
+ins({ name = 'sahf', forms = { 'sahf ; SF ZF AF PF CF = ah' }, desc = 'Sets the low flags from ah.', imp = 'reads `ah`', flags = 'SF ZF AF PF CF from ah', att = 'sahf' })
+ins({ name = 'cmc', forms = { 'cmc ; CF = !CF' }, desc = 'Inverts the carry flag.', flags = 'CF inverted', att = 'cmc' })
+
+-- Bits
+for _, bit in ipairs({ { 'bts', 'sets it (1)' }, { 'btr', 'clears it (0)' }, { 'btc', 'inverts it' } }) do
+    ins({ name = bit[1], forms = { bit[1] .. ' dst, bit ; CF = bit of dst, then ' .. bit[2] }, desc = 'Tests a bit of dst (into CF) and ' .. bit[2] .. '.',
+        ops = { { 'dst', reg_mem }, { 'bit', 'register or immediate (index of the bit)' } }, res = '`dst`, CF = the old bit', flags = 'CF = the old bit (OF SF AF PF undefined)',
+        att = bit[1] .. 'q $3, %rax', note = 'Atomic with `lock` on memory (flags shared by threads).' })
+end
+for _, shift in ipairs({ { 'shld', 'left', 'top' }, { 'shrd', 'right', 'bottom' } }) do
+    ins({ name = shift[1], forms = { shift[1] .. ' dst, src, count ; dst shifted ' .. shift[2] .. ', the bits shifted in come from src' },
+        desc = 'Double precision shift ' .. shift[2] .. ': the bits that enter dst come from the ' .. shift[3] .. ' of src (src unchanged).',
+        ops = { { 'dst', reg_mem }, { 'src', 'register (same size)' }, { 'count', 'immediate or `cl`' } }, res = '`dst`',
+        flags = 'CF = last bit shifted out, SF ZF PF from the result (OF for a count of 1)', att = shift[1] .. 'q $4, %rbx, %rax',
+        note = 'Shifts a 128-bit value held in two registers.' })
+end
+
+-- Loops and jumps on rcx
+for _, loop in ipairs({ { 'loope', 'ZF = 1', 'equal', 'loopz' }, { 'loopne', 'ZF = 0', 'not equal', 'loopnz' } }) do
+    ins({ name = loop[1], forms = { loop[1] .. ' label ; rcx -= 1, jump if rcx != 0 and ' .. loop[2] },
+        desc = 'Decrements rcx and jumps while rcx != 0 and ' .. loop[3] .. ' (' .. loop[2] .. ').', ops = { { 'label', 'label (short jump)' } }, res = '`rip`',
+        imp = 'decrements `rcx`, reads ZF', flags = 'unchanged', att = loop[1] .. ' label', note = '`' .. loop[4] .. '` is the same. Short jump only (-128 to 127 bytes).' })
+end
+ins({ name = 'jrcxz', forms = { 'jrcxz label ; jump if rcx == 0' }, desc = 'Jumps when rcx is 0 (the flags are not read).', ops = { { 'label', 'label (short jump)' } }, res = '`rip`',
+    imp = 'reads `rcx`', flags = 'unchanged', att = 'jrcxz label', note = 'Short jump only (-128 to 127 bytes), `jecxz` tests ecx. Skips a `loop` / `rep` with a count of 0.' })
+
+-- Memory, CPU
+ins({ name = 'xlatb', forms = { 'xlatb ; al = [rbx + al]' }, desc = 'Table lookup: replaces al by the byte at rbx + al (al unsigned).', res = '`al`',
+    imp = 'reads `rbx` (table) and `al` (index)', flags = 'unchanged', att = 'xlat' })
+ins({ name = 'movbe', forms = { 'movbe dst, src ; dst = src with its bytes in reverse order' }, desc = 'Moves and swaps the byte order (big endian load / store).',
+    ops = { { 'dst', 'register or memory' }, { 'src', 'register or memory (one of the two in memory)' } }, res = '`dst`', flags = 'unchanged', att = 'movbe (%rdi), %rax',
+    note = 'One operand must be in memory (`bswap` for a register). Network order (big endian) of 16 / 32 / 64-bit values.' })
+ins({ name = 'pause', forms = { 'pause ; hint of a spin-wait loop' }, desc = 'Hint in a spin-wait loop: less power, no memory order penalty when the loop ends.', flags = 'unchanged',
+    att = 'pause', note = 'In the body of a loop waiting on a lock: `.wait: pause / cmp byte [lock], 0 / jne .wait`.' })
+for _, fence in ipairs({
+    { 'lfence', 'loads', 'Also waits for the previous instructions: `lfence / rdtsc` for a precise measure.' },
+    { 'sfence', 'stores', 'Orders the non-temporal stores (`movnti`, `movntdq`).' },
+    { 'mfence', 'loads and stores', 'Full barrier (a store then a load of another address stay in this order).' },
+}) do
+    ins({ name = fence[1], forms = { fence[1] .. ' ; the ' .. fence[2] .. ' before it are done first' },
+        desc = 'Memory barrier: the ' .. fence[2] .. ' before it complete before the ' .. fence[2] .. ' after it.', flags = 'unchanged', att = fence[1], note = fence[3] })
+end
+ins({ name = 'rdtscp', forms = { 'rdtscp ; edx:eax = time stamp counter, ecx = processor id' }, desc = 'Reads the cycle counter once the previous instructions are done (end of a measure).',
+    res = '`edx:eax` (high:low), `ecx` (id of the core)', flags = 'unchanged', att = 'rdtscp', note = 'Destroys rcx too. Full value: `shl rdx, 32` then `or rax, rdx`.' })
+for _, random in ipairs({ { 'rdrand', 'random number' }, { 'rdseed', 'random seed (entropy source)' } }) do
+    ins({ name = random[1], forms = { random[1] .. ' reg ; reg = ' .. random[2] .. ', CF = 1 when valid' }, desc = 'Hardware ' .. random[2] .. '.',
+        ops = { { 'reg', '16 / 32 / 64-bit register' } }, res = '`reg`', flags = 'CF = 1 when valid (try again when 0), OF SF ZF AF PF = 0', att = random[1] .. ' %rax',
+        note = 'Loop until CF = 1: `.retry: ' .. random[1] .. ' rax / jnc .retry`.' })
+end
+ins({ name = 'crc32', forms = { 'crc32 dst, src ; dst = CRC32-C of src, continued from dst' }, desc = 'Accumulates a CRC32-C (Castagnoli) over src (SSE4.2).',
+    ops = { { 'dst', '32 / 64-bit register' }, { 'src', '8 / 16 / 32 / 64-bit register or memory' } }, res = '`dst`', flags = 'unchanged', att = 'crc32b (%rsi), %eax',
+    note = 'Not the CRC32 of zlib (another polynomial). Start at -1 (`mov eax, -1`), end with `not eax`.' })
+ins({ name = 'cmpxchg16b', forms = { 'cmpxchg16b [mem] ; if rdx:rax == [mem]: [mem] = rcx:rbx else rdx:rax = [mem]' }, desc = '128-bit compare and swap (atomic with `lock`).',
+    ops = { { 'mem', 'oword memory, 16-byte aligned' } }, res = '`[mem]` or `rdx:rax`, ZF = 1 when the swap happened', imp = 'reads and writes `rdx:rax`, reads `rcx:rbx`',
+    flags = 'ZF only', att = 'lock cmpxchg16b (%rdi)', snip = 'cmpxchg16b ${1:oword [mem]}', note = 'Lock-free stacks / lists (pointer + counter). rbx is callee-saved: push / pop it.' })
+ins({ name = 'endbr64', forms = { 'endbr64 ; landing point of an indirect jmp / call' }, desc = 'Marks a valid target of an indirect branch (Intel CET, `-fcf-protection`).',
+    flags = 'unchanged', att = 'endbr64', note = 'A `nop` on the CPUs without CET. At the entry of the functions called through a pointer when the program is built with IBT.' })
+
+-- BMI1 / BMI2: 3 operands, the sources unchanged
+local bmi_note = 'BMI1 / BMI2 (Intel Haswell, AMD Excavator and later): check `cpuid` first in a program that has to run everywhere.'
+local bmi_ops = { { 'dst', '32 / 64-bit register' }, { 'src', 'register or memory' } }
+ins({ name = 'andn', forms = { 'andn dst, a, b ; dst = ~a & b' }, desc = 'And with the first source inverted.', ops = { { 'dst', '32 / 64-bit register' }, { 'a', 'register' }, { 'b', 'register or memory' } },
+    res = '`dst`', flags = 'SF ZF from the result, OF CF = 0', att = 'andn %rbx, %rcx, %rax', note = bmi_note })
+ins({ name = 'bzhi', forms = { 'bzhi dst, src, index ; dst = src with the bits from index up set to 0' }, desc = 'Keeps the low `index` bits of src (index = low byte of the register).',
+    ops = { { 'dst', '32 / 64-bit register' }, { 'src', 'register or memory' }, { 'index', 'register' } }, res = '`dst`',
+    flags = 'ZF SF from the result, CF = 1 when index >= the size, OF = 0', att = 'bzhi %rcx, %rbx, %rax', note = bmi_note })
+for _, bits in ipairs({
+    { 'pdep', 'the low bits of src put at the 1 bits of mask', 'Parallel bit deposit: scatters the low bits of src to the positions of the 1 bits of mask.' },
+    { 'pext', 'the bits of src under the 1 bits of mask, packed low', 'Parallel bit extract: gathers the bits of src selected by mask into the low bits of dst.' },
+}) do
+    ins({ name = bits[1], forms = { bits[1] .. ' dst, src, mask ; ' .. bits[2] }, desc = bits[3],
+        ops = { { 'dst', '32 / 64-bit register' }, { 'src', 'register' }, { 'mask', 'register or memory' } }, res = '`dst`', flags = 'unchanged',
+        att = bits[1] .. ' %rcx, %rbx, %rax', note = bmi_note })
+end
+for _, shift in ipairs({ { 'shlx', 'dst = src << count' }, { 'shrx', 'dst = src >> count (unsigned)' }, { 'sarx', 'dst = src >> count (signed)' } }) do
+    ins({ name = shift[1], forms = { shift[1] .. ' dst, src, count ; ' .. shift[2] }, desc = 'Shift by a register, the flags unchanged.',
+        ops = { bmi_ops[1], bmi_ops[2], { 'count', 'register (any, masked to 5 / 6 bits)' } }, res = '`dst`', flags = 'unchanged',
+        att = shift[1] .. ' %rcx, %rbx, %rax', note = bmi_note })
+end
+ins({ name = 'rorx', forms = { 'rorx dst, src, imm ; dst = src rotated right by imm' }, desc = 'Rotate right by an immediate, the flags unchanged.',
+    ops = { bmi_ops[1], bmi_ops[2], { 'imm', 'immediate' } }, res = '`dst`', flags = 'unchanged', att = 'rorx $8, %rbx, %rax', note = bmi_note })
+ins({ name = 'blsi', forms = { 'blsi dst, src ; dst = src & -src' }, desc = 'Keeps only the lowest 1 bit of src.', ops = bmi_ops, res = '`dst`',
+    flags = 'ZF SF from the result, CF = 1 when src != 0, OF = 0', att = 'blsi %rbx, %rax', note = bmi_note })
+ins({ name = 'blsr', forms = { 'blsr dst, src ; dst = src & (src - 1)' }, desc = 'Clears the lowest 1 bit of src (walks the bits set one by one).', ops = bmi_ops, res = '`dst`',
+    flags = 'ZF SF from the result, CF = 1 when src == 0, OF = 0', att = 'blsr %rbx, %rax', note = bmi_note })
+
 -- Floats (SSE2, scalar): ss = float (32-bit), sd = double (64-bit)
 local float_note = 'Floats are passed and returned in `xmm0-7` (`xmm0` = return value), all caller-saved. ss = float, sd = double.'
 local float_ops = { { 'dst', 'xmm register' }, { 'src', 'xmm register or memory' } }
@@ -755,6 +892,12 @@ local snippets = {
         'Length of the C string at rdi, in rax.' },
     { 'memcpy (rep movsb)', 'mov rdi, ${1:dst}\nmov rsi, ${2:src}\nmov rcx, ${3:count}\ncld\nrep movsb\n$0', 'Copies rcx bytes from rsi to rdi.' },
     { 'memset (rep stosb)', 'mov rdi, ${1:dst}\nmov al, ${2:0}\nmov rcx, ${3:count}\ncld\nrep stosb\n$0', 'Fills rcx bytes at rdi with al.' },
+    { 'memcpy (rep movsq)', 'mov rdi, ${1:dst}\nmov rsi, ${2:src}\nmov rcx, ${3:count}\ncld\nrep movsq\n$0', 'Copies rcx qwords (8 bytes each) from rsi to rdi.' },
+    { 'memset (rep stosq)', 'mov rdi, ${1:dst}\nmov rax, ${2:0}\nmov rcx, ${3:count}\ncld\nrep stosq\n$0', 'Fills rcx qwords at rdi with rax.' },
+    { 'memcmp (repe cmpsb)', 'mov rsi, ${1:a}\nmov rdi, ${2:b}\nmov rcx, ${3:count}\ncld\nrepe cmpsb\njne ${4:.different}\n$0',
+        'Compares rcx bytes at rsi and rdi: ZF = 1 when equal, `jne` → a difference (at rsi - 1 / rdi - 1).' },
+    { 'memchr (repne scasb)', 'mov rdi, ${1:ptr}\nmov al, ${2:char}\nmov rcx, ${3:count}\ncld\nrepne scasb\njne ${4:.not_found}\n$0',
+        'Looks for al in rcx bytes at rdi: ZF = 1 when found (rdi one past it), `jne` → not found.' },
     { 'syscall (any)', 'mov rax, ${1:number}\nmov rdi, ${2:arg1}\nmov rsi, ${3:arg2}\nmov rdx, ${4:arg3}\nsyscall\n$0',
         'System call: number in rax, arguments in rdi rsi rdx **r10** r8 r9, result in rax (-errno on error), rcx and r11 destroyed. Type `sys_` for each call with its arguments.' },
 }
@@ -848,9 +991,26 @@ local function instruction_snippet(entry)
     return entry.name .. ' ' .. table.concat(args, ', ')
 end
 
+-- After a prefix (contexts 'rep', 'repe', 'lock'): the instructions it applies to; the string ones without operands
+-- (movsd / cmpsd: their string form), the locked ones with their snippet
+local lockable = {
+    add = true, adc = true, ['and'] = true, btc = true, btr = true, bts = true, cmpxchg = true, cmpxchg16b = true, dec = true, inc = true,
+    neg = true, ['not'] = true, ['or'] = true, sbb = true, sub = true, xadd = true, xchg = true, xor = true,
+}
+local prefixed = {
+    rep = function(name) return name:match('^movs[bwdq]$') or name:match('^stos[bwdq]$') or name:match('^lods[bwdq]$') end,
+    repe = function(name) return name:match('^cmps[bwdq]$') or name:match('^scas[bwdq]$') end,
+    lock = function(name) return lockable[name] end,
+}
+local prefix_contexts = { rep = 'rep', repe = 'repe', repz = 'repe', repne = 'repe', repnz = 'repe', lock = 'lock' }
+
+-- Context of the completion after the word written before the cursor when it is a prefix (rep, repe, repne, lock...), else nil
+function M.prefix_context(word) return prefix_contexts[word] end
+
 local cache = {}
 
--- context: 'mnemonic' (first word of a line), 'operand', 'section' (after 'section'), 'rax' (after 'mov rax,')
+-- context: 'mnemonic' (first word of a line), 'operand', 'section' (after 'section'), 'rax' (after 'mov rax,'),
+-- 'rep' / 'repe' / 'lock' (after a prefix)
 function M.items(context, kinds)
     if cache[context] then return cache[context] end
     local items = {}
@@ -872,6 +1032,13 @@ function M.items(context, kinds)
         for _, directive in ipairs(directives) do
             add({ label = directive[1], kind = kinds.Module, insertText = directive[2], insertTextFormat = 2,
                 documentation = markdown('**Directive**  `' .. directive[1] .. '`\n\n---\n\n' .. directive[3]), data = { tag = 'dir', word = directive[1] } })
+        end
+    elseif prefixed[context] then
+        for _, entry in ipairs(instructions) do
+            if prefixed[context](entry.name) then
+                add({ label = entry.name, kind = kinds.Keyword, insertText = context == 'lock' and instruction_snippet(entry) or entry.name, insertTextFormat = 2,
+                    documentation = markdown(instruction_doc(entry)), data = { tag = 'ins', word = entry.name } })
+            end
         end
     elseif context == 'section' then
         for _, section in ipairs(sections) do
