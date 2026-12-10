@@ -1191,6 +1191,69 @@ function M.macro_items(buf, kinds)
     return items
 end
 
+-- Colours of the names the file and its includes define, as syntax keywords of the buffer (nasm.vim coloured them as
+-- labels): the calls of a %macro in Macro, the %define / %assign / equ names in Constant; given again when they change
+local syntax_groups = { macro = 'nasmUserMacro', const = 'nasmUserConstant' }
+local syntax_options = { -- Words ':syntax keyword' reads as its options, not as names
+    cchar = true, conceal = true, concealends = true, contained = true, containedin = true, contains = true, display = true,
+    excludenl = true, extend = true, fold = true, keepend = true, nextgroup = true, oneline = true, skipempty = true,
+    skipnl = true, skipwhite = true, transparent = true,
+}
+local syntax_state = {} -- buf -> { key = the names given to the syntax, timer }
+
+local function update_syntax_names(buf)
+    local state = syntax_state[buf]
+    if not state or not vim.api.nvim_buf_is_valid(buf) or vim.b[buf].current_syntax ~= 'nasm' then return end
+    local names = { macro = {}, const = {} }
+    for _, label in ipairs(M.labels(buf)) do
+        local list = names[label.kind]
+        if list and not syntax_options[label.name] and label.name:match('^[%w_.$?@#~]+$') then table.insert(list, label.name) end
+    end
+    local key = table.concat(names.macro, ' ') .. '|' .. table.concat(names.const, ' ')
+    if state.key == key then return end
+    state.key = key
+    vim.api.nvim_buf_call(buf, function()
+        vim.cmd('silent! syntax clear nasmUserMacro nasmUserConstant')
+        vim.cmd('syntax case match')
+        for kind, group in pairs(syntax_groups) do
+            for first = 1, #names[kind], 100 do
+                vim.cmd('syntax keyword ' .. group .. ' ' .. table.concat(names[kind], ' ', first, math.min(first + 99, #names[kind])))
+            end
+        end
+    end)
+end
+
+local function schedule_syntax_names(buf, delay)
+    local state = syntax_state[buf]
+    if not state then return end
+    state.timer = state.timer or vim.uv.new_timer()
+    state.timer:stop()
+    state.timer:start(delay, 0, vim.schedule_wrap(function() update_syntax_names(buf) end))
+end
+
+-- Called by after/syntax/nasm.vim each time the NASM syntax is set on a buffer (it starts empty: the names are given again)
+function M.syntax_names(buf)
+    buf = (buf == nil or buf == 0) and vim.api.nvim_get_current_buf() or buf
+    local state = syntax_state[buf]
+    if not state then
+        state = {}
+        syntax_state[buf] = state
+        local group = vim.api.nvim_create_augroup('AsmSyntaxNames', { clear = false })
+        vim.api.nvim_create_autocmd({ 'TextChanged', 'InsertLeave', 'BufEnter', 'BufWritePost' }, { -- BufEnter: an include edited
+            group = group, buffer = buf, callback = function() schedule_syntax_names(buf, 300) end,
+        })
+        vim.api.nvim_create_autocmd('BufWipeout', {
+            group = group, buffer = buf, once = true,
+            callback = function()
+                if state.timer then state.timer:close() end
+                syntax_state[buf] = nil
+            end,
+        })
+    end
+    state.key = nil
+    schedule_syntax_names(buf, 0)
+end
+
 function M.label_items(buf, kinds)
     local by_kind = {
         label = kinds.Reference, const = kinds.Constant or kinds.Reference, data = kinds.Variable or kinds.Reference,
