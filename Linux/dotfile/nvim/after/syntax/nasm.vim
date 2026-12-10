@@ -28,3 +28,10 @@ syn case ignore
 syn keyword nasmInstructionPrefix rep repe repz repne repnz lock
 syn case match
 hi def link nasmInstructionPrefix Statement
+
+" Names defined by the file and its includes (matching/asm.lua gives them as keywords after the first draw, again when they
+" change): the calls of a %macro in the colour of the macros, the %define / %assign / equ names in the one of the constants
+" (nasm.vim coloured them as labels)
+hi def link nasmUserMacro Macro
+hi def link nasmUserConstant Constant
+lua local buf = vim.api.nvim_get_current_buf() vim.schedule(function() require('matching.asm').syntax_names(buf) end)
