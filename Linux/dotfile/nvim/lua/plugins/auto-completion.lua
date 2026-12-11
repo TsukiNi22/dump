@@ -14,6 +14,13 @@ return {
             local cmp = require('cmp')
             local luasnip = require('luasnip')
 
+            -- A snippet is left as soon as the cursor goes out of it (or its text is deleted): Tab never jumps back
+            -- to the placeholders of an old snippet elsewhere in the file
+            luasnip.setup({
+                region_check_events = 'CursorMoved,CursorMovedI,InsertEnter',
+                delete_check_events = 'TextChanged,TextChangedI,InsertLeave',
+            })
+
             -- Load friendly snippets
             -- After the first draw, and not for C / C++: their 800 ms of generic snippets froze the first completion (the [std] source
             -- already offers the skeletons of C / C++)
@@ -40,14 +47,14 @@ return {
                     ['<Tab>'] = cmp.mapping(function(fallback) -- Accepts the choice (like Enter), the arrows move in the menu
                         if cmp.visible() then
                             cmp.confirm({ select = true })
-                        elseif luasnip.expand_or_jumpable() then
+                        elseif luasnip.expand_or_locally_jumpable() then -- Only inside the current snippet
                             luasnip.expand_or_jump()
                         else
                             fallback()
                         end
                     end, { "i", "s" }),
                     ['<S-Tab>'] = cmp.mapping(function(fallback)
-                        if luasnip.jumpable(-1) then
+                        if luasnip.locally_jumpable(-1) then
                             luasnip.jump(-1)
                         else
                             fallback()
