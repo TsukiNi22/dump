@@ -1,4 +1,4 @@
-local user = "Tsukini"
+local user = "TsukiNi"
 local HEADER_MAX_LINES = 30 -- The header is searched only at the start of the file
 
 -- First line of the Xartania / Epitech C++ headers

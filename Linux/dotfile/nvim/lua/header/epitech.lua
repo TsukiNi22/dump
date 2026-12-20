@@ -1,4 +1,4 @@
-local user = "Tsukini"
+local user = "TsukiNi"
 
 local function InsertHeaderPy()
     local filename = vim.fn.expand("%:t")

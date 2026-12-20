@@ -1,4 +1,4 @@
-local user = "Tsukini"
+local user = "TsukiNi"
 
 local function InsertHeaderC15()
     local date = os.date("%d/%m/%Y")

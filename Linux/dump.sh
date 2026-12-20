@@ -1048,7 +1048,7 @@ loading_screen() {
     for line in "${BANNER[@]}"; do
         center_on "$columns" "$BANNER_WIDTH" "${MAGENTA}${BOLD}$line${RESET}"
     done
-    subtitle="Linux dump script ($OS_NAME) - by Tsukini"
+    subtitle="Linux dump script ($OS_NAME) - by TsukiNi"
     center_on "$columns" "${#subtitle}" "${GREY}$subtitle${RESET}"
     updated="Last system update: $(last_update_text)"
     center_on "$columns" "${#updated}" "${GREY}$updated${RESET}"
